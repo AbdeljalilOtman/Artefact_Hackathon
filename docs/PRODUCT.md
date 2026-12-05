@@ -2,7 +2,7 @@
 
 > **Product question:** With limited trucks and staff, which station problems should Citi Bike address first to help the most riders?
 
-**Status: v1, frozen for implementation (Dec 5).** Owner: C — Product. This document is the team's product contract: **what** we deliver (KPIs, user stories, formulas, acceptance checks). How the platform delivers it is in [ARCHITECTURE.md](ARCHITECTURE.md); the tables are in [DATA_MODEL.md](DATA_MODEL.md); who builds what and when is in [PLAN.md](PLAN.md).
+**Status: v1, frozen for implementation (Dec 5).** Implemented on Dec 5: every P0 KPI, plus LT-03 and part of LB-04; P1 not started. Owner: C — Product. This document is the team's product contract: **what** we deliver (KPIs, user stories, formulas, acceptance checks). How the platform delivers it is in [ARCHITECTURE.md](ARCHITECTURE.md); the tables are in [DATA_MODEL.md](DATA_MODEL.md); who builds what and when is in [PLAN.md](PLAN.md).
 
 The first release focuses on **Mission 1: Live board** and **Mission 3: Lost trips**. A historical demand baseline supports the lost-trip estimate. History and weather remain required inputs even though separate demand-pattern and monthly-trend dashboards are outside the first release.
 
@@ -69,9 +69,9 @@ Every KPI below has an owner, a calculation, and a user story. All global KPIs r
 | --- | --- | --- | --- | --- |
 | **LB-01: Empty rental stations** | **US-LB-01:** As a dispatcher, I want to find stations where rentals are enabled but no bike is available, so I can investigate replenishment. | Count distinct stations with a usable report, `is_installed=true`, `is_renting=true`, and `num_bikes_available=0`. Optional rate = this count / fresh, valid, installed stations with rentals enabled. Zero denominator gives N/A. | Station information + status -> `gold.live_board`. One current row per station. | Map and count of potential replenishment needs. |
 | **LB-02: Full return stations** | **US-LB-02:** As a dispatcher, I want to find stations accepting returns with no usable free dock, so I can investigate removing bikes. | Count distinct stations with a usable report, `is_installed=true`, `is_returning=true`, and `num_docks_available=0`. Optional rate uses fresh, valid, installed stations with returns enabled as its denominator. | Station information + status -> `gold.live_board`. | Map and count of potential return bottlenecks. |
-| **LB-03: Current shortage duration** | **US-LB-03:** As a dispatcher, I want to know how long each station has been observed empty or full, so I can identify persistent incidents. | Per station and condition, show the current episode's first observed shortage time and estimated covered seconds. Count only supported intervals; break episodes on unknown gaps, recovery, or loss of the relevant operating permission. | Ordered clean snapshots -> `gold.station_interval` -> `gold.live_board`. | Station detail and duration sorting; show empty and full durations separately. |
-| **LT-01: Estimated lost trips today, within observed coverage** | **US-LT-01:** As an operations manager, I want an estimate of unmet departures today and the stations contributing to it, so I can understand service impact. | Sum `expected_departures_per_hour * covered_empty_seconds / 3600`, splitting intervals at local-hour and day boundaries. Show a partial estimate with coverage and unscored time. Do not extrapolate to unobserved parts of today. | Empty intervals + demand baseline + weather selection -> `gold.lost_trips_station_day`. | Total impact card and station ranking. |
-| **LT-02: Current unmet demand intensity** | **US-LT-02:** As a dispatcher, I want to know which currently empty stations usually serve the most departures at this time, so I can prioritize today's next intervention. | For each currently usable empty station, select the applicable baseline in departures/hour. Sum only scored stations for a system view. In the action queue, rank by this rate descending; use duration as a tie-breaker. | `gold.live_board` + versioned demand profile + current weather -> `gold.live_board`. | Primary action queue. Past cumulative losses remain visible as context. |
+| **LB-03: Current shortage duration** | **US-LB-03:** As a dispatcher, I want to know how long each station has been observed empty or full, so I can identify persistent incidents. | Per station and condition, show the current episode's first observed shortage time and estimated covered seconds. Count only supported intervals; break episodes on unknown gaps, recovery, or loss of the relevant operating permission. | Ordered clean snapshots -> `gold.station_interval` -> `gold.live_board`. | No network tile: each station's duration is in the action queue ("For (min)", "Since (NY)") and the map hover; empty and full durations are separate (`empty_minutes`, `full_minutes`). |
+| **LT-01: Estimated lost trips today, within observed coverage** | **US-LT-01:** As an operations manager, I want an estimate of unmet departures today and the stations contributing to it, so I can understand service impact. | Sum `expected_departures_per_hour * covered_empty_seconds / 3600`, splitting intervals at local-hour and day boundaries. Show a partial estimate with coverage and unscored time. Do not extrapolate to unobserved parts of today. | Empty intervals + demand baseline -> `gold.lost_trips_segment` -> `gold.lost_trips_station_day`. Weather selection is P1, not used yet. | Total impact card and station ranking. |
+| **LT-02: Current unmet demand intensity** | **US-LT-02:** As a dispatcher, I want to know which currently empty stations usually serve the most departures at this time, so I can prioritize today's next intervention. | For each currently usable empty station, select the applicable baseline in departures/hour. Sum only scored stations for a system view. In the action queue, rank by this rate descending; use duration as a tie-breaker. | Demand profile for the current New York weekday and hour -> `gold.live_board.expected_departures_per_hour`. Current weather is P1, not used yet. | Primary action queue. Past cumulative losses remain visible as context. |
 
 **Acceptance examples for operational KPIs:**
 
@@ -85,17 +85,17 @@ Every KPI below has an owner, a calculation, and a user story. All global KPIs r
 
 | ID / KPI | User story | Definition and calculation | Inputs and output | Acceptance criterion |
 | --- | --- | --- | --- | --- |
-| **DQ-01: Fresh usable station coverage** | **US-TR-01:** As a dispatcher, I want to know how much of the network has trustworthy current data, so I can interpret the board. | `stations with usable current reports / stations in the current NYC monitoring registry`. Use the full registered monitoring set as the denominator; missing reports remain visible. Show stale, missing, inactive, and unknown-installation counts alongside it. | Station registry + snapshots + current clock -> `gold.pipeline_health`. | Stopping the collector eventually lowers freshness coverage, even if the UI keeps refreshing. |
+| **DQ-01: Fresh usable station coverage** | **US-TR-01:** As a dispatcher, I want to know how much of the network has trustworthy current data, so I can interpret the board. | `stations with usable current reports / stations in the current NYC monitoring registry`. Use the full registered monitoring set as the denominator; missing reports remain visible. Show stale, missing, inactive, and unknown-installation counts alongside it. **As built:** NYC stations whose rental state is not `UNKNOWN` / all NYC stations of the newest `station_information` file; the breakdown is not published. | Station registry + snapshots + current clock -> `gold.pipeline_health`. | Stopping the collector eventually lowers freshness coverage, even if the UI keeps refreshing. |
 | **DQ-02: Observation time coverage** | **US-TR-02:** As a manager, I want the monitored window and unknown time displayed, so I do not mistake a partial day for complete coverage. | Per station, covered seconds / expected monitored seconds within the declared window. Covered time includes valid operational and known restricted-service observations. Their durations and unknown time are reported separately. Network coverage = sum of covered seconds / sum of expected seconds. Show collection start and the unobserved period before it today. | Intervals + monitoring registry -> daily table and health table. | A collection gap increases unknown time. It does not become zero demand or a confirmed long shortage. |
-| **DQ-03: Historical start-station mapping coverage** | **US-TR-03:** As a data engineer, I want to see how many historical trip starts are linked to live stations, so I can assess integration quality. | `demand-eligible historical trip rows with a resolved start_station_key / all demand-eligible historical trip rows`. Missing station IDs count as unresolved. Publish unmapped IDs and ambiguous matches separately. | Clean trips + ID map -> `gold.pipeline_health`. | Joins preserve trip counts. Ambiguous identifiers are not automatically assigned to several stations. |
+| **DQ-03: Historical start-station mapping coverage** | **US-TR-03:** As a data engineer, I want to see how many historical trip starts are linked to live stations, so I can assess integration quality. | `demand-eligible historical trip rows with a resolved start_station_key / all demand-eligible historical trip rows`. Missing station IDs count as unresolved. Publish unmapped IDs and ambiguous matches separately. **As built:** trips in `silver.trip` with a linked start station / all trips in `silver.trip`; unmapped IDs are in `silver.station_id_map` (`unmatched`), not published. | Clean trips + ID map -> `gold.pipeline_health`. | Joins preserve trip counts. Ambiguous identifiers are not automatically assigned to several stations. Floor: 97% (`min_trip_link_coverage`, dbt test `assert_trip_start_link_coverage`). |
 | **DQ-04: Demand baseline coverage** | **US-TR-04:** As a dispatcher, I want to know which empty stations have enough history for estimation, so missing estimates cannot look like zero impact. | `currently empty stations with a usable baseline / all currently empty stations`. Also show unscored empty minutes in daily results. If there are no empty stations, display N/A with a count of zero. | Live board + baseline + intervals -> health and daily tables. | An empty station without a baseline shows "Estimate unavailable" and remains on the board. |
 
 ### 3.3 P1 extensions
 
 | ID / KPI | User story | Definition | Inputs and output |
 | --- | --- | --- | --- |
-| **LB-04: Disabled equipment count** | **US-LB-04:** As a maintenance coordinator, I want to identify stations reporting disabled bikes or docks, so I can review repair needs. | Show `num_bikes_disabled` and `num_docks_disabled` separately, with freshness. These are maintenance signals; zero available bikes alone does not prove a repair is needed. | Status -> `gold.live_board`. |
-| **LT-03: Top-five share of estimated daily loss** | **US-LT-03:** As an operations manager, I want to know whether estimated losses are concentrated, so I can review recurring hotspots. | Estimated lost trips at the five highest-loss stations / total scored estimated lost trips under the same filters and coverage window. Zero total gives N/A. | `gold.lost_trips_station_day`. |
+| **LB-04: Disabled equipment count** | **US-LB-04:** As a maintenance coordinator, I want to identify stations reporting disabled bikes or docks, so I can review repair needs. | Show `num_bikes_disabled` and `num_docks_disabled` separately, with freshness. These are maintenance signals; zero available bikes alone does not prove a repair is needed. **Partly built:** `bikes_disabled` and `docks_disabled` are on `gold.live_board` and in the action queue's "other attention" table (with `review maintenance`). | Status -> `gold.live_board`. |
+| **LT-03: Top-five share of estimated daily loss** | **US-LT-03:** As an operations manager, I want to know whether estimated losses are concentrated, so I can review recurring hotspots. | Estimated lost trips at the five highest-loss stations / total scored estimated lost trips under the same filters and coverage window. Zero total gives N/A. **Built:** a tile in the Lost trips view, "n/a" when today's total is 0. | `gold.lost_trips_station_day`. |
 | **LB-05: Rental inventory availability over the monitored window** | **US-LB-05:** As an operations manager, I want to compare stockout burden between stations, so I can review reliability. | `1 - empty_seconds / usable_rental_enabled_seconds`. Both numerator and denominator use the same monitored intervals. Exclude unknown and rental-disabled time, and display those excluded durations. | `gold.station_interval` -> daily table. |
 
 **Added in M0 review (R1):**
@@ -104,7 +104,7 @@ Every KPI below has an owner, a calculation, and a user story. All global KPIs r
 | --- | --- | --- | --- | --- |
 | **DP-01: Usual departures by station, weekday and hour** | P1 | **US-DP-01:** As a planner, I want each station's usual departures by weekday and hour, so I can schedule rebalancing before the peaks. | The P0 demand baseline (`gold.demand_profile`, station × weekday × hour), shown as a heat map. | Reuses P0 output. |
 | **DP-02: Busiest routes** | P1 | **US-DP-02:** As a planner, I want the busiest start → end station pairs, so I can anticipate where bikes accumulate. | Trips per resolved start/end pair over the loaded months; round trips listed apart. | `silver.trip` → `gold.top_routes`. |
-| **DP-03: Rain effect** | P1 | **US-DP-03:** As an operations manager, I want to know how much rain reduces trips, so I can adjust staffing on wet days. | Average system trips per hour, wet against dry (`WET_HOUR_THRESHOLD_MM`), compared within the same weekday type and local hour. Daily totals hide the effect, so the hourly grain is required. | `silver.trip` + weather → `gold.rain_effect`. |
+| **DP-03: Rain effect** | P1 | **US-DP-03:** As an operations manager, I want to know how much rain reduces trips, so I can adjust staffing on wet days. | Average system trips per hour, wet against dry (`wet_hour_threshold_mm`), compared within the same weekday type and local hour. Daily totals hide the effect, so the hourly grain is required. | `silver.trip` + weather → `gold.rain_effect`. |
 | **UT-01: Monthly ridership and e-bike share** | P1 | **US-UT-01:** As a manager, I want monthly trips and the e-bike share, so I can follow fleet usage trends. | Trips, trips per day, e-bike share and member share per loaded month. | `silver.trip` → `gold.usage_monthly`. |
 | **LT-04: Next-hour shortage risk** | P2 | **US-LT-04:** As a dispatcher, I want stations likely to become empty or full within the hour, so I can act before riders are affected. | `minutes_to_empty = bikes_available / (expected departures − expected arrivals per minute)` when positive; mirror for full. Needs an arrivals baseline. | Live board + demand profile. |
 
@@ -114,13 +114,26 @@ No numerical improvement target is promised before observing the data. P0 succes
 
 The first screen should answer: **what needs attention, what is the likely impact, and can I trust the evidence?**
 
-1. **KPI row:** empty stations, full stations, estimated lost trips within today's observed window, and fresh usable station coverage.
-2. **Map:** separate rental and return conditions; visibly mark unknown/stale stations. A station can have different rental and return states.
-3. **Action queue:** station, available bikes/docks, observed shortage duration, expected departures/hour, estimated lost trips so far, freshness, and baseline quality.
-4. **Selected station:** inventory timeline with unknown gaps, current incident details, baseline sample size, and interval-by-interval loss calculation.
-5. **Data health panel:** collection start, latest source times, historical coverage, station mapping coverage, and unscored empty time.
+As built (`dashboard/app.py`):
 
-Use these action labels: **review replenishment**, **review bike removal**, **review maintenance**, **service restricted**, and **verify data**. The MVP recommends review; it does not claim to execute truck dispatches or calculate optimal routes.
+1. **Header:** freshness badge (Live / Stale, icon + label) and a warning when the data is stale.
+2. **KPI row, 6 tiles:** Empty · LB-01, Full · LB-02, Unmet now · LT-02, Lost today · LT-01 (tagged "partial" when some empty time has no baseline), Coverage · DQ-01, Data age. LB-03 has no tile (see its row above).
+3. **Four views** (segmented control):
+   - **Map** (default, full width): state filter pills (empty, full, empty and full, service restricted, unknown/stale, OK), street map with a no-WebGL fallback, per-state counts; hover shows a station's status, bikes, docks and duration.
+   - **Action queue:** empty stations first, ranked by usual departures/h (LT-02) then duration, full stations after; columns action, station, usual dep./h, for (min), since (NY), lost today, bikes, docks. An expander lists the maintenance, service-restricted and verify-data stations.
+   - **Lost trips:** tiles (top-5 share LT-03, stations with lost trips, station-time observed DQ-02), top-15 ranked bar chart with a table view, and one selected station: tiles, rental-state timeline with unknown gaps, hour-by-hour calculation table.
+   - **Data health:** `pipeline_health` with ✓ OK / ⚠ Check where a limit is set, informational otherwise; publication metadata (collection start, trip months, baseline version).
+
+Action labels on `gold.live_board`, first match wins:
+
+1. **verify data:** rental or return state `UNKNOWN`;
+2. **service restricted:** `INACTIVE`, `RENTALS_DISABLED` or `RETURNS_DISABLED`;
+3. **review replenishment:** rental state `EMPTY`;
+4. **review bike removal:** return state `FULL`;
+5. **review maintenance:** disabled bikes + disabled docks ≥ `maintenance_min_disabled_share` (0.3) × capacity;
+6. otherwise no label.
+
+So a station both `EMPTY` and `FULL` gets **review replenishment**, and maintenance is never flagged at a station with a shortage. The MVP recommends review; it does not claim to execute truck dispatches or calculate optimal routes.
 
 ## 5. Ingestion ownership and handoff
 
@@ -203,7 +216,7 @@ The transformation worker owns its writable DuckDB database. The dashboard reads
 
 These are logical models, not separate services. Small derived models can be SQL views. Materialize the large clean inputs, versioned baseline, and published outputs first.
 
-> **M0 review — P0 simplification (R2):** P0 builds `dim_station` (current metadata, first and last seen), `station_id_map`, `station_snapshot`, `trip`, one selected weather row per hour, `station_hour`, `demand_profile`, `station_interval`, `live_board`, `lost_trips_station_day` and `pipeline_health`. Deferred to P1: `station_metadata_version`, `station_monitoring_period` (P0's registry = NYC stations seen installed today), weather vintages beyond the selected row, and `ops.ingested_object` with transactional checkpoints (P0 relies on file names being unique per source snapshot, plus a load log). The baseline version is the list of loaded months plus the config hash.
+> **M0 review — P0 simplification (R2):** P0 builds `dim_station` (current metadata, first and last seen), `station_id_map`, `station_snapshot`, `trip`, one selected weather row per hour, `station_hour`, `demand_profile`, `station_interval`, `live_board`, `lost_trips_station_day` and `pipeline_health`. Deferred to P1: `station_metadata_version`, `station_monitoring_period` (P0's registry = NYC stations seen installed today), weather vintages beyond the selected row, and `ops.ingested_object` with transactional checkpoints (P0 relies on file names being unique per source snapshot, plus a load log). The baseline version is the list of loaded months plus the config hash. *As built, P0 also has `trip_rejects` and `lost_trips_segment`, and the baseline version is `cold-months:` + the loaded baseline months.*
 
 | Table | One row represents | Key / important fields |
 | --- | --- | --- |
@@ -221,6 +234,8 @@ These are logical models, not separate services. Small derived models can be SQL
 | `gold.live_board` | One monitored station at one publication time | Current states, durations, current demand intensity, timestamps |
 | `gold.lost_trips_station_day` | One station, New York date, and result/baseline version | Estimated loss, covered/empty/unscored/unknown seconds, provenance |
 | `gold.pipeline_health` | One quality measure at a publication time | Measure ID, numerator, denominator, value, source time, run ID |
+
+As built, `station_key` is the live `station_id` (D1). The built columns are in [DATA_MODEL.md](DATA_MODEL.md); for example `gold.station_interval` has `condition`, `state`, `period_start_utc`, `period_end_utc`, `duration_min`, `is_ongoing`, `start_unknown`, `n_snapshots`, and `gold.demand_profile` has `avg_departures_per_hour`, `avg_arrivals_per_hour`, `sample_hours`, `total_departures`, `is_usable`, `baseline_version` (no weather group or fallback level yet).
 
 Observed metadata validity is not proof of a station's actual historical opening/closing date. Preserve older versions without inventing dates.
 
@@ -306,17 +321,17 @@ interval_end = minimum of:
 
 Start an interval only with valid evidence and never create a negative duration. Evaluate historical freshness at the interval time, not against the clock when replaying it. Mark the uncovered remainder as unknown. Gaps or missing station observations break continuity; recovery and disabled service close the relevant shortage episode.
 
-The board exposes `empty_since_observed`, `full_since_observed`, covered duration, `start_unknown`, and source freshness. If the first collected snapshot is already empty, the actual beginning is unknown. Display "Observed empty since ..." rather than claiming an exact transition time.
+The board exposes `empty_since_utc`, `full_since_utc`, `empty_minutes`, `full_minutes`, `start_unknown` and `report_age_s`. If the first collected snapshot is already empty, the actual beginning is unknown. Display "Observed empty since ..." rather than claiming an exact transition time.
 
 ## 9. Lost-trip calculation
 
 ### 9.1 Build the expected departure rate
 
-1. Deduplicate rides and identify demand-eligible starts: a valid start time and ride ID in the historical NYC scope. Preserve unresolved station IDs for the mapping metric. Flag impossible ride durations; do not silently delete otherwise usable departure evidence without a documented policy.
+1. Deduplicate rides and identify demand-eligible starts: a valid start time and ride ID in the historical NYC scope. Preserve unresolved station IDs for the mapping metric. Flag impossible ride durations; do not silently delete otherwise usable departure evidence without a documented policy. *As built: trips with an unparseable time, ending before they start or lasting over 24 h are rejected into `silver.trip_rejects` with their reason (kept, not deleted) and are not used as demand evidence.*
 2. Aggregate resolved starts by station and calendar hour.
 3. Include zero-trip hours within complete loaded periods and each station's supported historical period. Do not manufacture zeros for missing files or months before a station existed. Where station lifetime is uncertain, document the supported-window assumption.
 4. Calculate the mean departures/hour for station, New York weekday, and local hour. Publish sample count, training dates, loaded-period completeness, and baseline version.
-5. Select a matching wet/dry weather group only when it has enough comparable examples. Otherwise use the broader station/weekday/hour baseline and label the fallback. Weather still joins to historical station-hour records and current estimation hours.
+5. *(P1, not built: today the broader station/weekday/hour baseline is used for every hour.)* Select a matching wet/dry weather group only when it has enough comparable examples. Otherwise use the broader station/weekday/hour baseline and label the fallback. Weather still joins to historical station-hour records and current estimation hours.
 6. If the broader baseline has insufficient evidence, return an unavailable estimate. Do not assign a citywide average to every new station without a separately evaluated model.
 
 The historical window in the brief ends in October while the event is in December. Show this training-to-estimation gap; weather grouping cannot establish December seasonality by itself. Rate estimates based on completed trips are also affected by historical availability constraints, because historical stockout snapshots are not supplied.
@@ -342,21 +357,29 @@ The full-station metric answers the live-board mission. Estimating disrupted ret
 
 ## 10. Proposed configuration
 
-| Setting | Initial proposal | Purpose |
-| --- | --- | --- |
-| `BUSINESS_TIMEZONE` | `America/New_York` | Consistent dates, weekdays, and hours. |
-| `TRANSFORM_INTERVAL_SECONDS` | 60 | Frequent business-table refresh. |
-| `POLL_INTERVAL_SECONDS` | At least the advertised TTL and the collector's configured minimum | Respect source update cadence; handle zero TTL with the configured minimum. |
-| `MAX_STATION_REPORT_AGE_SECONDS` | 300 | Station freshness policy. *M0 review (R6): measured on 2,425 active stations, report age p50 136 s, p95 207 s, p99 215 s; only 1 above 300 s.* |
-| `MIN_VALID_LAST_REPORTED` | 2020-01-01 UTC | *M0 review (R5):* earlier values are missing data. 42 decommissioned stations report `86400`. |
-| `MAX_FEED_AGE_SECONDS` | 300 | Detect old publisher snapshots. |
-| `MAX_COLLECTION_AGE_SECONDS` | Two expected polling intervals | Detect a stopped collector. |
-| `MAX_HOLD_SECONDS` | Two expected polling intervals, also bounded by freshness | Limit unsupported carry-forward time. |
-| `BASELINE_MIN_SAMPLE_HOURS` | 4 | Initial evidence floor; show sample count. |
-| `WEATHER_MIN_SAMPLE_HOURS` | 8 | Require more evidence before weather segmentation. |
-| `WET_HOUR_THRESHOLD_MM` | 0.1 | Explicit initial wet/dry definition. |
+`BUSINESS_TIMEZONE` and `TRANSFORM_INTERVAL_SECONDS` are `.env` variables; every other setting is a dbt var in `dbt/dbt_project.yml` (the scheduler passes `BUSINESS_TIMEZONE` to dbt as `business_timezone`).
 
-These settings are versioned with the run. They should be reviewed against observed feed behavior and available history. Coverage and estimates must use the same settings.
+| Setting | Value | Purpose |
+| --- | --- | --- |
+| `BUSINESS_TIMEZONE` / `business_timezone` | `America/New_York` | Consistent dates, weekdays, and hours. |
+| `TRANSFORM_INTERVAL_SECONDS` | 60 | Frequent business-table refresh. |
+| Collector poll interval | The feed's `ttl` (60 s), at least 30 s; 15 s after an error (in `collector/gbfs.py`, not configurable) | Respect source update cadence. |
+| `max_station_report_age_seconds` | 300 | Station freshness policy. *M0 review (R6): measured on 2,425 active stations, report age p50 136 s, p95 207 s, p99 215 s; only 1 above 300 s.* |
+| `min_valid_last_reported` | 2020-01-01 | *M0 review (R5):* earlier values are missing data. 42 decommissioned stations report `86400`. |
+| `max_feed_age_seconds` | 300 | Detect old publisher snapshots. |
+| `max_collection_age_seconds` | 120 (two polls) | Detect a stopped collector. |
+| `max_hold_seconds` | 120 (two polls) | Limit unsupported carry-forward time. |
+| `live_window_hours` | 24 | Hours of snapshots before the calculation time that `station_snapshot` keeps. |
+| `baseline_months` | 1, 2, 3, 10 | The cold months of the demand baseline (D8). |
+| `baseline_min_sample_hours` | 4 | Initial evidence floor; show sample count. |
+| `link_max_distance_m` | 150 | Nearest-station link limit (D2); `match_distance_m` test. |
+| `min_trip_link_coverage` | 0.97 | DQ-03 floor (dbt test). |
+| `max_weather_age_seconds` | 7200 | FRESH-weather limit on the dashboard. |
+| `maintenance_min_disabled_share` | 0.3 | Disabled bikes + docks as a share of capacity for **review maintenance**. |
+| `weather_min_sample_hours` | 8 | Require more evidence before weather segmentation. *Unused until P1.* |
+| `wet_hour_threshold_mm` | 0.1 | Explicit initial wet/dry definition. *Only sets `silver.weather_hour.is_wet`, which nothing reads until P1.* |
+
+The limits the dashboard and `make status` use (`max_station_report_age_seconds`, `max_feed_age_seconds`, `max_collection_age_seconds`, `max_weather_age_seconds`, `min_trip_link_coverage`), plus `business_timezone` and `transform_interval_seconds`, are copied into each `run_metadata.json` under `config`. They should be reviewed against observed feed behavior and available history. Coverage and estimates must use the same settings.
 
 ## 11. Repeatability, recovery, and publication
 
@@ -364,7 +387,7 @@ These settings are versioned with the run. They should be reviewed against obser
 - Retrying a failed input must not duplicate snapshots or rides. Reject conflicting duplicate ride IDs for review rather than arbitrarily changing the historical count.
 - Late or out-of-order snapshots trigger recalculation of the affected station/day, including the preceding boundary observation. They must not replace the latest state with an older one.
 - Rebuild derived intervals and daily estimates from clean records. Do not increment a persistent lost-trip counter on each retry.
-- *M0 review (R3):* in P0, each live cycle rebuilds **all of today's** intervals and estimates from today's clean snapshots (about 3.5M rows a day). Late or out-of-order snapshots are then handled by construction; the incremental recalculation described above is a P1 optimisation.
+- *M0 review (R3):* in P0, each live cycle rebuilds the intervals from the clean snapshots of the live window (24 h, about 3.5M rows a day) and today's estimates for the New York date. Late or out-of-order snapshots are then handled by construction; the incremental recalculation described above is a P1 optimisation.
 - A baseline update changes the baseline version and triggers an explicit daily recalculation. Show the version so changes to estimates can be explained.
 - Publish all output files under a new `run_id`. Validate them, then update a small current-version manifest last. The UI reads one complete version consistently.
 - Keep the last successful publication available if a run fails, while the UI's current-clock freshness calculation reveals its age. A stale old output must not appear current because the browser refreshed.
@@ -373,35 +396,38 @@ Suggested publication contract:
 
 ```text
 published/<run_id>/live_board.parquet
-published/<run_id>/lost_trips_station_day.parquet
 published/<run_id>/pipeline_health.parquet
+published/<run_id>/lost_trips_station_day.parquet
+published/<run_id>/lost_trips_segment.parquet
+published/<run_id>/station_interval.parquet
+published/<run_id>/demand_profile.parquet      only once trips have landed
 published/<run_id>/run_metadata.json
 published/current.json
 ```
 
-`run_metadata.json` includes calculation time, input source times, baseline version, loaded historical periods, monitoring start, and configuration. Every station KPI row carries `run_id` and `station_key`.
+The last 10 runs are kept. `run_metadata.json` includes calculation time, latest snapshot time, baseline version, loaded and requested trip months, collection start, and configuration (keys in [ARCHITECTURE.md I4](ARCHITECTURE.md#i4--gold--dashboard-publication)). Station rows carry `station_id`; `live_board`, `pipeline_health`, `lost_trips_station_day` and `lost_trips_segment` rows also carry `run_id`.
 
 ## 12. Acceptance checks and delivery order
 
-These are required implementation checks, not claims that executable tests already exist.
+These are required implementation checks. The last column says which ones executable tests cover today: `tests/test_pipeline.py` (end to end), `dbt/tests/*.sql`, and the dbt unit tests in `dbt/models/gold/_lost_trips_unit_tests.yml`.
 
-| Check | Expected result | Stories supported |
-| --- | --- | --- |
-| Active fresh station has zero bikes | Rental condition EMPTY; counted once. | US-LB-01 |
-| Returns enabled and zero available docks | Return condition FULL; do not infer it from capacity subtraction. | US-LB-02 |
-| Station closed, missing, or stale | Separate condition; no ordinary replenishment alert. | US-LB-01, US-LB-02, US-TR-01 |
-| Station absent from newest feed | Visible as unknown; older data is not labeled current. | US-TR-01 |
-| Collector stops | Freshness degrades and interval carry-forward expires. | US-LB-03, US-TR-01, US-TR-02 |
-| First observation is already empty | Actual incident start is unknown and labeled accordingly. | US-LB-03 |
-| 10 empty minutes at 12 departures/hour | Estimate is 2; no double counting on rerun. | US-LT-01 |
-| Empty interval crosses an hour or midnight | Each segment uses its own local context and date. | US-LT-01 |
-| Long observation gap | Unsupported duration becomes unknown, not confirmed empty. | US-TR-02 |
-| Historical calendar hours have counts 10, 14, 0, 12 | Mean baseline is 9/hour when all four are eligible. | US-LT-01 |
-| Multiple weather vintages for one hour | Exactly one is selected; trip and interval totals do not multiply. | US-LT-01, US-TR-03 |
-| Station mapping is ambiguous or missing | Preserve the trip and unresolved identifier; do not duplicate a joined ride. | US-TR-03 |
-| Empty station has no baseline | Show estimate unavailable and reduce baseline coverage. | US-TR-04 |
-| Identical inputs are loaded again | Row counts, intervals, and estimates remain unchanged. | All P0 stories |
-| Publication fails partway | Dashboard keeps a completed version and shows its true age. | US-TR-01 |
+| Check | Expected result | Stories supported | Tested today |
+| --- | --- | --- | --- |
+| Active fresh station has zero bikes | Rental condition EMPTY; counted once. | US-LB-01 | Yes (`test_pipeline.py`; `live_board.station_id` unique) |
+| Returns enabled and zero available docks | Return condition FULL; do not infer it from capacity subtraction. | US-LB-02 | Not yet |
+| Station closed, missing, or stale | Separate condition; no ordinary replenishment alert. | US-LB-01, US-LB-02, US-TR-01 | Partly: invalid `last_reported` and missing from the newest feed (`test_pipeline.py`, `assert_empty_or_full_needs_fresh_evidence`); closed not yet |
+| Station absent from newest feed | Visible as unknown; older data is not labeled current. | US-TR-01 | Yes (`test_pipeline.py`) |
+| Collector stops | Freshness degrades and interval carry-forward expires. | US-LB-03, US-TR-01, US-TR-02 | Not yet |
+| First observation is already empty | Actual incident start is unknown and labeled accordingly. | US-LB-03 | Yes (`test_pipeline.py`) |
+| 10 empty minutes at 12 departures/hour | Estimate is 2; no double counting on rerun. | US-LT-01 | Estimate: yes (dbt unit test); rerun: not yet |
+| Empty interval crosses an hour or midnight | Each segment uses its own local context and date. | US-LT-01 | Yes (dbt unit tests) |
+| Long observation gap | Unsupported duration becomes unknown, not confirmed empty. | US-TR-02 | Not yet |
+| Historical calendar hours have counts 10, 14, 0, 12 | Mean baseline is 9/hour when all four are eligible. | US-LT-01 | Not yet |
+| Multiple weather vintages for one hour | Exactly one is selected; trip and interval totals do not multiply. | US-LT-01, US-TR-03 | Not yet |
+| Station mapping is ambiguous or missing | Preserve the trip and unresolved identifier; do not duplicate a joined ride. | US-TR-03 | Not yet |
+| Empty station has no baseline | Show estimate unavailable and reduce baseline coverage. | US-TR-04 | Yes (`test_pipeline.py`) |
+| Identical inputs are loaded again | Row counts, intervals, and estimates remain unchanged. | All P0 stories | Not yet |
+| Publication fails partway | Dashboard keeps a completed version and shows its true age. | US-TR-01 | Not yet |
 
 Implement in this order:
 
@@ -414,7 +440,7 @@ Implement in this order:
 
 ### Repository and jury handoff
 
-The eventual repository must include the implementation, pinned dependencies, configuration example without secrets, and exact tested startup instructions. This design document does not assert that startup commands exist yet. Before submission, add the verified command sequence and required credential path, then have a teammate run it from a clean checkout.
+The eventual repository must include the implementation, pinned dependencies, configuration example without secrets, and exact tested startup instructions. The startup commands exist: `make up` (README, Run section), with the key at `secrets/gcs-key.json`. Before submission, have a teammate run them from a clean checkout (M9).
 
 The 10-15 minute presentation should show architecture, table grains, a live station collected today, its shortage timeline and loss calculation, a repeated load, and explicit trade-offs. Explain first production limits: local storage growth, writer throughput, weather approximation, incomplete station history, and the uncertainty of unmet-demand estimates.
 

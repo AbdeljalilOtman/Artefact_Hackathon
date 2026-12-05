@@ -37,5 +37,5 @@ select
     try_cast(s ->> 'last_reported' as bigint)         as last_reported,
     s                                                 as station_json,
     _source_file,
-    now()::timestamp                                  as _loaded_at
+    current_timestamp at time zone 'UTC'              as _loaded_at  -- naive UTC, like every *_utc column
 from stations

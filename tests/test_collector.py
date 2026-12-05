@@ -35,3 +35,8 @@ def test_fetch_error_is_logged_not_raised(tmp_path):
     assert record is None
     (line,) = read_jsonl(tmp_path / "_fetch_log.jsonl")
     assert line["outcome"] == "error" and line["http_status"] == 503
+
+
+def test_index_without_the_polled_feeds_waits_instead_of_crashing(tmp_path):
+    collector = Collector(index_url="https://x", gbfs_dir=tmp_path, feed_urls={"vehicle_types": "https://y"})
+    assert collector.tick() == 15.0

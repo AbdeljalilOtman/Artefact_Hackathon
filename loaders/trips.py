@@ -61,27 +61,26 @@ def zip_to_parquet(zip_path: Path, out: Path, work: Path) -> tuple[list[str], in
                 with zf.open(m) as src, open(target, "wb") as dst:
                     shutil.copyfileobj(src, dst, 8 << 20)
                 csvs.append(str(target))
-        con = duckdb.connect()
-        con.execute("SET memory_limit='2GB'; SET preserve_insertion_order=false;")
         src = (
             f"read_csv({csvs!r}, all_varchar=true, header=true, union_by_name=true, "
             f"filename=true, parallel=true)"
         )
-        csv_rows = con.execute(f"SELECT count(*) FROM {src}").fetchone()[0]
         out.parent.mkdir(parents=True, exist_ok=True)
         tmp = out.with_name(out.name + ".tmp")
-        con.execute(f"""
-            COPY (SELECT * EXCLUDE (filename), regexp_extract(filename, '[^/]+$') AS _source_file FROM {src})
-            TO '{tmp}' (FORMAT parquet, COMPRESSION zstd)""")
-        parquet_rows = con.execute(f"SELECT count(*) FROM read_parquet('{tmp}')").fetchone()[0]
-        con.close()
+        with duckdb.connect() as con:
+            con.execute("SET memory_limit='2GB'; SET preserve_insertion_order=false;")
+            csv_rows = con.execute(f"SELECT count(*) FROM {src}").fetchone()[0]
+            con.execute(f"""
+                COPY (SELECT * EXCLUDE (filename), regexp_extract(filename, '[^/]+$') AS _source_file FROM {src})
+                TO '{tmp}' (FORMAT parquet, COMPRESSION zstd)""")
+            parquet_rows = con.execute(f"SELECT count(*) FROM read_parquet('{tmp}')").fetchone()[0]
         if csv_rows != parquet_rows:
-            tmp.unlink(missing_ok=True)
             raise ValueError(f"row mismatch: {csv_rows} CSV rows vs {parquet_rows} Parquet rows")
         os.replace(tmp, out)
         return [Path(c).name for c in csvs], csv_rows, parquet_rows
     finally:
         shutil.rmtree(work, ignore_errors=True)
+        out.with_name(out.name + ".tmp").unlink(missing_ok=True)  # only left behind by a failure
 
 
 def load_month(bucket, month: str, trips_dir: Path) -> str:
@@ -103,6 +102,7 @@ def load_month(bucket, month: str, trips_dir: Path) -> str:
         log.info("%s: downloading %s (%.0f MB)", month, blob.name, blob.size / 1e6)
         blob.download_to_filename(str(tmp), checksum="crc32c")
         if crc32c_b64(tmp) != blob.crc32c:
+            tmp.unlink(missing_ok=True)  # up to 1 GB: don't keep a corrupt download
             raise ValueError(f"{month}: crc32c mismatch after download")
         os.replace(tmp, zip_path)
 

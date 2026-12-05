@@ -1,9 +1,13 @@
 -- One monitored NYC station at one publication (LB-01..03, LT-02). Columns: ARCHITECTURE.md I4.
--- A station is UNKNOWN when it has no snapshot, its latest snapshot is older than max_feed_age_seconds, or
--- the collector has not succeeded for max_collection_age_seconds (D5): it is never shown as "empty".
+-- A station is UNKNOWN when it is missing from the newest feed snapshot, that snapshot is older than
+-- max_feed_age_seconds, or the collector has not succeeded for max_collection_age_seconds (D5): it is never
+-- shown as "empty".
 with latest as (
     select * from {{ ref('station_snapshot') }}
     qualify row_number() over (partition by station_id order by snapshot_at_utc desc) = 1
+),
+newest_feed as (
+    select max(snapshot_at_utc) as newest_snapshot_utc from {{ ref('station_snapshot') }}
 ),
 collector as (
     select max(fetched_at_utc) as last_ok_fetch_utc
@@ -30,6 +34,7 @@ board as (
         d.station_id, d.name, d.lat, d.lon, d.capacity,
         l.bikes_available, l.ebikes_available, l.docks_available, l.bikes_disabled, l.docks_disabled,
         l.snapshot_at_utc is not null
+            and l.snapshot_at_utc = nf.newest_snapshot_utc
             and date_diff('second', l.snapshot_at_utc, {{ calc_time() }}) <= {{ var('max_feed_age_seconds') }}
             and date_diff('second', c.last_ok_fetch_utc, {{ calc_time() }}) <= {{ var('max_collection_age_seconds') }}
             as evidence_ok,
@@ -40,6 +45,7 @@ board as (
     from {{ ref('dim_station') }} d
     left join latest l using (station_id)
     cross join collector c
+    cross join newest_feed nf
     where d.is_nyc
 ),
 states as (

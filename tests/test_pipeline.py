@@ -88,9 +88,11 @@ def _publish(data, monkeypatch):
             "capacity": 20,
             "region_id": "71",
         }
-        for i, s in enumerate(["A", "B", "C", "D"])
+        for i, s in enumerate(["A", "B", "C", "D", "F"])
     ]
     info[3]["region_id"] = "70"  # Jersey City: out of scope (D6)
+    removed = {**info[0], "station_id": "E", "name": "Station E", "short_name": "9000.01"}
+    write(gbfs, "station_information", t0 - 60, {"stations": [*info, removed]})  # E is later removed
     write(gbfs, "station_information", t0, {"stations": info})
     write(
         gbfs,
@@ -114,6 +116,8 @@ def _publish(data, monkeypatch):
                     station("B", b_bikes, 15, t - 10),  # becomes empty at t1
                     station("C", 0, 20, 86400),  # decommissioned report (D18) -> UNKNOWN, never empty
                     station("D", 0, 20, t - 10),  # out of NYC scope
+                    station("E", 0, 20, t - 10),  # no longer in station_information -> not on the board
+                    *([station("F", 0, 20, t - 10)] if t < t2 else []),  # missing from the newest feed
                 ]
             },
         )
@@ -132,12 +136,26 @@ def _publish(data, monkeypatch):
     run_dir = data / "published" / pointer["run_id"]
     health = pd.read_parquet(run_dir / "pipeline_health.parquet")
     lost = pd.read_parquet(run_dir / "lost_trips_station_day.parquet").set_index("station_id")
-    yield board, health.set_index("measure_id"), {"t1": t1, "now": now, "lost": lost}
+    meta = json.loads((run_dir / "run_metadata.json").read_text())
+    yield board, health.set_index("measure_id"), {"t1": t1, "now": now, "lost": lost, "meta": meta}
 
 
 def test_out_of_scope_station_is_not_on_the_board(published):
     board, _, _ = published
-    assert sorted(board.index) == ["A", "B", "C"]
+    assert sorted(board.index) == ["A", "B", "C", "F"]
+
+
+def test_station_removed_from_the_feed_leaves_the_board(published):
+    board, _, times = published
+    assert "E" not in board.index
+    assert "E" not in times["lost"].index
+
+
+def test_station_missing_from_the_newest_feed_is_unknown(published):
+    """PRODUCT.md §12: a station absent from the newest snapshot is unknown, even if its last report is recent."""
+    board, _, _ = published
+    assert board.loc["F", "rental_state"] == "UNKNOWN"
+    assert board.loc["F", "action_label"] == "verify data"
 
 
 def test_empty_since_first_snapshot_says_start_unknown(published):
@@ -158,7 +176,21 @@ def test_stale_station_is_unknown_not_empty(published):
     board, health, _ = published
     assert board.loc["C", "rental_state"] == "UNKNOWN"
     assert board.loc["C", "action_label"] == "verify data"
-    assert health.loc["DQ-01", "numerator"] == 2 and health.loc["DQ-01", "denominator"] == 3
+    assert health.loc["DQ-01", "numerator"] == 2 and health.loc["DQ-01", "denominator"] == 4
+
+
+def test_publication_carries_the_limits_it_was_built_with(published):
+    _, _, times = published
+    config = times["meta"]["config"]
+    assert config["max_feed_age_seconds"] == 300 and config["min_trip_link_coverage"] == 0.97
+    assert times["meta"]["tables"] == [
+        "live_board",
+        "pipeline_health",
+        "lost_trips_station_day",
+        "lost_trips_segment",
+        "station_interval",
+        "demand_profile",
+    ]
 
 
 def test_lost_trips_use_the_station_baseline(published):

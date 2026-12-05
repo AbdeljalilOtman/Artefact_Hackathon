@@ -6,7 +6,7 @@ land raw files first; each cycle the scheduler runs `dbt build` over them and, i
   data/published/<run_id>/<table>.parquet + run_metadata.json   one complete publication (last 10 kept)
   data/published/current.json                                    written last; points to the latest run
 
-History models (dbt tag `history`: trips, station_hour, demand_profile) take about a minute over 11M trips, so
+History models (dbt tag `history`: station_id_map, trip, trip_rejects, station_hour, demand_profile) take about a minute over 11M trips, so
 they are rebuilt only when the trip manifest or the dbt code changed (D24); every other cycle excludes them and
 the live models reuse the last history tables.
 """
@@ -21,9 +21,11 @@ import os
 import shutil
 import subprocess
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import duckdb
+import yaml
 
 from common.rawio import iso_utc, read_jsonl, utc_now, write_atomic
 from common.settings import Settings
@@ -37,13 +39,27 @@ PUBLISHED_TABLES = [
     "lost_trips_segment",
     "station_interval",
     "demand_profile",
-    "top_routes",
-    "rain_effect",
-    "usage_monthly",
 ]
+# A table built only when its source has landed (D23). Without the source, dbt skips the model but an old table
+# may still sit in the warehouse: it is not published, so a publication never mixes in stale results.
+NEEDS_SOURCE = {"demand_profile": "has_trips"}
 KEEP_RUNS = 10
-DBT_TIMEOUT_S = 1800
-HISTORY_TABLES = ("silver", "trip"), ("silver", "station_hour"), ("gold", "demand_profile")
+DBT_TIMEOUT_S = 1800  # a history rebuild takes about a minute; this only stops a hung build
+HISTORY_TABLES = (
+    ("silver", "station_id_map"),
+    ("silver", "trip"),
+    ("silver", "trip_rejects"),
+    ("silver", "station_hour"),
+    ("gold", "demand_profile"),
+)
+# dbt vars copied into run_metadata.json, so the dashboard and `make status` use the limits the build used
+PUBLISHED_VARS = (
+    "max_station_report_age_seconds",
+    "max_feed_age_seconds",
+    "max_collection_age_seconds",
+    "max_weather_age_seconds",
+    "min_trip_link_coverage",
+)
 
 
 def _any(pattern_root: Path, pattern: str) -> bool:
@@ -77,6 +93,11 @@ def history_signature(settings: Settings) -> str:
     return h.hexdigest()
 
 
+def dbt_project_vars() -> dict:
+    project = Path(os.environ.get("DBT_PROJECT_DIR", "dbt")) / "dbt_project.yml"
+    return yaml.safe_load(project.read_text()).get("vars", {})
+
+
 def _state_path(settings: Settings) -> Path:
     return settings.data_dir / ".history_state.json"
 
@@ -105,6 +126,7 @@ def run_dbt(settings: Settings, run_id: str, status: dict, with_history: bool = 
         "has_trips": status["has_trips"],
         "has_weather": status["has_weather"],
         "trip_months_requested": len(settings.trip_months),
+        "business_timezone": settings.business_timezone,
     }
     cmd = ["dbt", "build", "--vars", json.dumps(dbt_vars), "--quiet", "--no-use-colors"]
     cmd += ["--exclude", "test_type:unit"]  # unit tests run in pytest, not every minute
@@ -125,8 +147,18 @@ def publish(settings: Settings, run_id: str, status: dict) -> Path:
     pub = settings.published_dir
     run_dir = pub / run_id
     tmp_dir = pub / f".{run_id}.tmp"
-    shutil.rmtree(tmp_dir, ignore_errors=True)
+    for leftover in pub.glob(".*.tmp"):  # from a publication that failed half-way
+        shutil.rmtree(leftover, ignore_errors=True)
     tmp_dir.mkdir(parents=True)
+    try:
+        return _publish(settings, run_id, status, run_dir, tmp_dir)
+    except Exception:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+
+
+def _publish(settings: Settings, run_id: str, status: dict, run_dir: Path, tmp_dir: Path) -> Path:
+    pub = settings.published_dir
     con = duckdb.connect(str(settings.warehouse_path), read_only=True)
     try:
         existing = {
@@ -137,7 +169,7 @@ def publish(settings: Settings, run_id: str, status: dict) -> Path:
         }
         tables, rows = [], {}
         for t in PUBLISHED_TABLES:
-            if t not in existing:
+            if t not in existing or not status.get(NEEDS_SOURCE.get(t, "gbfs_ready"), False):
                 continue
             out = tmp_dir / f"{t}.parquet"
             con.execute(f"COPY gold.{t} TO '{out}' (FORMAT parquet)")
@@ -151,7 +183,7 @@ def publish(settings: Settings, run_id: str, status: dict) -> Path:
         ]
         baseline_version = (
             con.execute("select any_value(baseline_version) from gold.demand_profile").fetchone()[0]
-            if "demand_profile" in existing
+            if "demand_profile" in tables
             else None
         )
     finally:
@@ -174,6 +206,7 @@ def publish(settings: Settings, run_id: str, status: dict) -> Path:
         "config": {
             "business_timezone": settings.business_timezone,
             "transform_interval_seconds": settings.transform_interval_seconds,
+            **{k: v for k, v in dbt_project_vars().items() if k in PUBLISHED_VARS},
         },
     }
     write_atomic(tmp_dir / "run_metadata.json", json.dumps(metadata, indent=2).encode())
@@ -206,10 +239,22 @@ def cycle(settings: Settings) -> str:
     return "published"
 
 
-def run_forever(settings: Settings) -> None:
+@contextmanager
+def scheduler_lock(settings: Settings):
+    """One scheduler, one DuckDB writer (principle 3): `--once` waits while the service is mid-cycle."""
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     with open(settings.data_dir / ".scheduler.lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)  # one scheduler, one DuckDB writer (principle 3)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def run_once(settings: Settings) -> str:
+    with scheduler_lock(settings):
+        return cycle(settings)
+
+
+def run_forever(settings: Settings) -> None:
+    with scheduler_lock(settings):
         while True:
             started = time.monotonic()
             try:

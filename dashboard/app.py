@@ -6,7 +6,7 @@ the current clock, outside any cache, so a stopped collector visibly degrades fr
 
 Design: theme in .streamlit/config.toml; chart colors below follow the dataviz reference palette. Light and
 dark each have their own validated steps (picked from the viewer's theme, not flipped). Status colors mean
-state only and always come with a label; every chart has a table view.
+state only and always come with a label; every chart except the map has a table view.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
+from common.display import DEFAULT_LIMITS, age_text, limits, local_time, measure_ok, measure_text
 from common.settings import load_settings
 
 settings = load_settings()
@@ -27,8 +28,6 @@ st.set_page_config(page_title="BikeOps — live board", page_icon=":material/ped
 
 FONT = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif"
 MAP_STATES = ["Empty", "Full", "Empty and full", "Service restricted", "Unknown / stale", "OK"]
-MAX_FEED_AGE_S = 300  # dbt var max_feed_age_seconds
-MAX_COLLECTION_AGE_S = 120  # dbt var max_collection_age_seconds
 
 
 @dataclass(frozen=True)
@@ -122,7 +121,7 @@ def current_look() -> Look:
     return DARK if theme is not None and theme.type == "dark" else LIGHT
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(max_entries=2, show_spinner=False)  # a new run every minute: keep the latest only
 def load_run(run_id: str) -> dict:
     """Every published table of one run (I4); a table the run doesn't have is an empty frame."""
     run_dir = settings.published_dir / run_id
@@ -140,18 +139,7 @@ def load_run(run_id: str) -> dict:
 
 
 def ny_time(ts) -> str:
-    if ts is None or pd.isna(ts):
-        return ""
-    return pd.Timestamp(ts).tz_localize("UTC").tz_convert(settings.business_timezone).strftime("%H:%M")
-
-
-def ny_stamp(ts) -> str:
-    """NY time, with the date when it is not today (the trip history is months old)."""
-    if ts is None or pd.isna(ts):
-        return ""
-    local = pd.Timestamp(ts).tz_localize("UTC").tz_convert(settings.business_timezone)
-    today = pd.Timestamp.now(tz=settings.business_timezone).date()
-    return local.strftime("%H:%M" if local.date() == today else "%Y-%m-%d %H:%M")
+    return local_time(ts, settings.business_timezone)
 
 
 def status_of(row) -> str:
@@ -166,17 +154,6 @@ def status_of(row) -> str:
     if row.return_state == "FULL":
         return "Full"
     return "OK"
-
-
-def age_text(seconds: float | None) -> str:
-    if seconds is None or pd.isna(seconds):
-        return "n/a"
-    seconds = int(seconds)
-    if seconds < 120:
-        return f"{seconds} s"
-    if seconds < 7200:
-        return f"{seconds // 60} min"
-    return f"{seconds / 3600:.1f} h"
 
 
 def since_text(ts, unknown: bool) -> str:
@@ -281,42 +258,19 @@ def map_figure(pts: pd.DataFrame, look: Look, street: bool) -> go.Figure:
     return fig
 
 
-def freshness_badge(data_age: float | None) -> None:
+def freshness_badge(data_age: float | None, max_age_s: float) -> None:
     if data_age is None:
         st.badge("No live data", icon=":material/error:", color="red")
-    elif data_age > MAX_FEED_AGE_S:
+    elif data_age > max_age_s:
         st.badge(f"Stale · data {age_text(data_age)} old", icon=":material/warning:", color="orange")
     else:
         st.badge(f"Live · data {age_text(data_age)} old", icon=":material/check_circle:", color="green")
 
 
-def health_status(row) -> str:
+def health_status(row, lim: dict) -> str:
     """Icon + label for measures that have a documented limit; the others are informational."""
-    v = row.value
-    if pd.isna(v):
-        return "— info"
-    limits = {
-        "FRESH-gbfs": v <= MAX_FEED_AGE_S,
-        "FRESH-collector": v <= MAX_COLLECTION_AGE_S,
-        "FRESH-weather": v <= 2 * 3600,
-        "FRESH-trips": v >= 1,
-        "DQ-03": v >= 0.97,  # dbt test assert_trip_start_link_coverage
-    }
-    if row.measure_id not in limits:
-        return "— info"
-    return "✓ OK" if limits[row.measure_id] else "⚠ Check"
-
-
-def health_value(row) -> str:
-    if pd.isna(row.value):
-        return ny_time(row.source_time_utc) + " NY" if pd.notna(row.source_time_utc) else "n/a"
-    if row.measure_id.startswith("FRESH-") and row.measure_id != "FRESH-trips":
-        return age_text(max(row.value, 0))  # a fetch that landed during the run reads as 0, not negative
-    if row.measure_id == "FRESH-trips":
-        return f"{row.numerator:.0f} of {row.denominator:.0f} months"
-    if row.measure_id == "LT-01":
-        return f"{row.value:,.0f} trips"
-    return f"{row.value:.1%}"
+    ok = measure_ok(row, lim)
+    return "— info" if ok is None else ("✓ OK" if ok else "⚠ Check")
 
 
 @st.fragment(run_every=60)
@@ -332,10 +286,10 @@ def page() -> None:
     current = settings.published_dir / "current.json"
     if not current.exists():
         with badge:
-            freshness_badge(None)
+            freshness_badge(None, DEFAULT_LIMITS["max_feed_age_seconds"])
         st.info(
             "No publication yet. The collector lands the live feed, then the scheduler publishes gold tables "
-            "(interface I4): about 2 minutes after `docker compose up`.",
+            "(interface I4): about 1 minute after `make up`.",
             icon=":material/hourglass_top:",
         )
         return
@@ -350,7 +304,8 @@ def page() -> None:
     now = datetime.now(UTC)
     latest = pd.Timestamp(meta["latest_snapshot_utc"]) if meta.get("latest_snapshot_utc") else None
     data_age = (now - latest.to_pydatetime()).total_seconds() if latest is not None else None
-    stale = data_age is None or data_age > MAX_FEED_AGE_S
+    lim = limits(meta)
+    stale = data_age is None or data_age > lim["max_feed_age_seconds"]
 
     board = board.assign(status=board.apply(status_of, axis=1))
     nyc = len(board)
@@ -359,7 +314,7 @@ def page() -> None:
     usable = int((board.rental_state != "UNKNOWN").sum())
 
     with badge:
-        freshness_badge(data_age)
+        freshness_badge(data_age, lim["max_feed_age_seconds"])
         st.caption(f"Publication `{meta['run_id']}` · refreshes every minute")
 
     if stale:
@@ -413,7 +368,9 @@ def page() -> None:
     k[4].metric(
         "Coverage · DQ-01",
         f"{usable / nyc:.1%}" if nyc else "n/a",
-        help=f"{usable:,} of {nyc:,} NYC stations have a usable report under {MAX_FEED_AGE_S} s old.",
+        help=f"{usable:,} of {nyc:,} NYC stations have a usable state: in the newest feed snapshot, a "
+        f"station report under {lim['max_station_report_age_seconds']} s old, the feed under "
+        f"{lim['max_feed_age_seconds']} s old and the collector OK within {lim['max_collection_age_seconds']} s.",
         border=True,
     )
     k[5].metric(
@@ -439,7 +396,7 @@ def page() -> None:
     elif view == "Lost trips":
         lost_view(lost_day, segments, intervals, meta, look)
     else:
-        health_view(board, health, meta)
+        health_view(board, health, meta, lim)
 
 
 def map_view(board: pd.DataFrame, look: Look) -> None:
@@ -567,13 +524,13 @@ def lost_view(
     ranked = lost_day[lost_day.estimated_unmet_departures > 0].sort_values(
         "estimated_unmet_departures", ascending=False
     )
-    share = ranked.head(5).estimated_unmet_departures.sum() / max(total, 1e-9)
+    share = ranked.head(5).estimated_unmet_departures.sum() / total if total > 0 else None
     covered = lost_day.covered_seconds.sum() / max(lost_day.expected_seconds.sum(), 1)
 
     h = st.columns(3)
     h[0].metric(
         "Top 5 stations' share · LT-03",
-        f"{share:.0%}",
+        f"{share:.0%}" if share is not None else "n/a",
         help="Share of today's estimated lost trips at the 5 stations with the most.",
         border=True,
     )
@@ -710,15 +667,17 @@ def lost_view(
             )
 
 
-def health_view(board: pd.DataFrame, health: pd.DataFrame, meta: dict) -> None:
+def health_view(board: pd.DataFrame, health: pd.DataFrame, meta: dict, lim: dict) -> None:
     left, right = st.columns([2, 1], gap="large")
     with left:
         st.subheader("Data health", anchor=False)
         if len(health):
             table = health.assign(
-                status=health.apply(health_status, axis=1),
-                shown=health.apply(health_value, axis=1),
-                as_of=health.source_time_utc.map(ny_stamp),
+                status=health.apply(health_status, axis=1, lim=lim),
+                shown=health.apply(measure_text, axis=1, timezone=settings.business_timezone),
+                as_of=health.source_time_utc.map(
+                    lambda t: local_time(t, settings.business_timezone, date_if_not_today=True)
+                ),
             )
             st.dataframe(
                 table[["status", "measure_id", "label", "shown", "as_of"]],
@@ -733,8 +692,10 @@ def health_view(board: pd.DataFrame, health: pd.DataFrame, meta: dict) -> None:
                 },
             )
             st.caption(
-                "Status is shown where a limit is documented: live feed ≤ 300 s, collector ≤ 120 s, "
-                "weather ≤ 2 h, trip months all landed, DQ-03 ≥ 97%. Other measures are informational."
+                "Status is shown where a limit is set (dbt vars, published with the run): live feed ≤ "
+                f"{age_text(lim['max_feed_age_seconds'])}, collector ≤ {age_text(lim['max_collection_age_seconds'])}, "
+                f"weather ≤ {age_text(lim['max_weather_age_seconds'])}, trip months all landed, DQ-03 ≥ "
+                f"{lim['min_trip_link_coverage']:.0%}. Other measures are informational."
             )
     with right:
         st.subheader("This publication", anchor=False)
