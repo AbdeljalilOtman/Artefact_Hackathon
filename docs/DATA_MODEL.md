@@ -1,6 +1,6 @@
 # Data model
 
-**Status: v1, frozen for implementation (Dec 5).** Owner: B — Modeling. Decisions D1–D23 are in [ARCHITECTURE.md §12](ARCHITECTURE.md#12-decision-log); KPI IDs (LB-, LT-, DQ-, DP-, UT-) and their formulas are in [PRODUCT.md](PRODUCT.md).
+**Status: v1, frozen for implementation (Dec 5).** Owner: B — Modeling. Decisions D1–D24 are in [ARCHITECTURE.md §12](ARCHITECTURE.md#12-decision-log); KPI IDs (LB-, LT-, DQ-, DP-, UT-) and their formulas are in [PRODUCT.md](PRODUCT.md).
 
 **Layers (medallion).** Each layer is a DuckDB schema; table names match [PRODUCT.md](PRODUCT.md).
 
@@ -54,8 +54,10 @@ flowchart LR
   f3 --> m3[gold.top_routes]
   f3 --> m4[gold.rain_effect]
   d2 --> m4
-  f2 --> m5[gold.lost_trips_station_day]
-  m2 --> m5
+  f2 --> sg[gold.lost_trips_segment] --> m5[gold.lost_trips_station_day]
+  m2 --> sg
+  m5 --> m1
+  m2 --> m1
   f3 --> m6[gold.usage_monthly]
   f4 --> m7[gold.today_vs_usual]
   m2 --> m7
@@ -161,7 +163,8 @@ Volume: about 2,400 NYC stations × 1,440 snapshots a day ≈ 3.5M rows a day. R
 | Column | Meaning |
 |---|---|
 | `station_id` FK, `hour_utc` | **PK** together |
-| `departures`, `arrivals` | Trips starting / ending at the station in that hour; **0 when none**, within the months loaded and the station's active period |
+| `departures`, `arrivals` | Trips starting / ending at the station in that hour; **0 when none**, for every hour of each loaded month in which the station had at least one trip (no zeros before a station existed) |
+| `month` | Loaded trip month (`YYYYMM`) the hour belongs to |
 | `date_ny`, `hour_of_day_ny`, `day_of_week_ny` | Local calendar context |
 | `weather_hour_utc` FK → `silver.weather_hour` | The one selected weather row for that hour |
 
@@ -198,8 +201,9 @@ Published tables are listed with their exact columns in [ARCHITECTURE.md §7 (I4
 | Table | Priority | One row = | KPIs |
 |---|---|---|---|
 | `gold.live_board` | P0 | one monitored NYC station at one publication: rental and return states, observed durations, bikes, docks, expected departures per hour now, action label | LB-01–03, LT-02 |
-| `gold.demand_profile` | P0 | one station × day of week × hour of day: average departures per hour, sample hours, baseline version (cold months, D8) | used by LT-01/02; DP-01 |
-| `gold.lost_trips_station_day` | P0 | one station on one New York date: estimated unmet departures, with scored, unscored and unknown seconds | LT-01 |
+| `gold.demand_profile` | P0 | one station × day of week × hour of day: average departures and arrivals per hour, sample hours, `is_usable` (≥ `BASELINE_MIN_SAMPLE_HOURS`), baseline version (cold months, D8). Wet/dry weather groups are not used yet (cut list item 3) | used by LT-01/02; DP-01 |
+| `gold.lost_trips_segment` | P0 | one piece of an empty rental period today, cut at each New York hour: empty seconds, that hour's expected rate, `is_scored`, estimate | LT-01 detail ("interval-by-interval loss calculation") |
+| `gold.lost_trips_station_day` | P0 | one NYC station on today's New York date: estimated unmet departures within the observed window (from max(midnight, collection start) to now), with scored, unscored, unknown, covered and expected seconds and an `estimate_status` | LT-01, DQ-02 |
 | `gold.pipeline_health` | P0 | one quality or freshness measure at one publication: numerator, denominator, value | DQ-01–04 |
 | `gold.top_routes` | P1 | one start station → end station pair: trips and average duration | DP-02 |
 | `gold.rain_effect` | P1 | one weekday type × hour of day × wet/dry: average system trips per hour | DP-03 |

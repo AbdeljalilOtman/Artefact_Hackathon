@@ -7,6 +7,26 @@ measures as (
            max(snapshot_at_utc) as source_time_utc
     from board
     union all
+    select 'DQ-02', 'Observation time coverage today (covered / expected station-seconds)',
+           sum(covered_seconds)::double, sum(expected_seconds)::double, max({{ calc_time() }})
+    from {{ ref('lost_trips_station_day') }}
+    union all
+    select 'DQ-04', 'Currently empty stations with a usable baseline',
+           count(*) filter (where baseline_available)::double, count(*)::double, max(snapshot_at_utc)
+    from board where rental_state = 'EMPTY'
+    union all
+    select 'LT-01', 'Estimated lost trips today, scored stations only (partial when some are unscored)',
+           sum(estimated_unmet_departures), null, max({{ calc_time() }})
+    from {{ ref('lost_trips_station_day') }}
+    union all
+    {% if var('has_trips', false) %}
+    select 'DQ-03', 'Historical trips whose start station links to a live station',
+           count(start_station_id)::double, count(*)::double, max(started_at_utc)
+    from {{ ref('trip') }}
+    {% else %}
+    select 'DQ-03', 'Trip history not landed yet', null, null, null
+    {% endif %}
+    union all
     select 'FRESH-gbfs', 'Age of the latest live snapshot (s)',
            date_diff('second', max(snapshot_at_utc), {{ calc_time() }}), null, max(snapshot_at_utc)
     from {{ ref('station_snapshot') }}
@@ -37,7 +57,7 @@ measures as (
 select
     measure_id, label, numerator, denominator,
     case when measure_id like 'DQ-%' or measure_id = 'FRESH-trips'
-         then numerator / nullif(denominator, 0) else numerator end as value,
+         then numerator / nullif(denominator, 0) else numerator end as value,  -- denominator 0 -> null (N/A)
     source_time_utc,
     '{{ var("run_id") }}' as run_id
 from measures
