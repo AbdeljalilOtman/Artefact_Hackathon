@@ -1,94 +1,106 @@
-# Bike Share Platform — Milestone Plan
+# Plan — who builds what, and when
 
-Event: **December 8, 2026**, 6 hours of build, then a 10–15 minute jury presentation.
-Each milestone below has **one clear output** and a **done-when check** that anyone on the team can verify.
+**Status: v1 (Dec 5).** Event: **December 8, 2026**, 6 hours of build, then a 10–15 minute jury presentation.
+Every milestone has **one output** and a **done-when check** anyone on the team can verify.
 
-## 1. What the jury rewards (from the brief)
+## 1. Team
 
-| They ask for | What it means for us |
-|---|---|
-| "A system you can explain and defend" | Few components, each with a reason. Every table has a one-sentence grain. |
-| "Works on our machines" | `git clone` + README + `docker compose up`. Tested on a laptop that didn't build it. |
-| "A few missions done well beat four done halfway" | Missions 1 → 2 → 3 in order; 4 only if time is left. |
-| "Live demo with data collected today" | The collector starts in the first 30 minutes and never stops. |
-| "Keep what you receive as you received it" | Raw payloads land on disk untouched, before any processing. |
-| "Your loads will run more than once" | Every load is idempotent: running it twice gives the same tables. |
-| "Expect things to go wrong" | Retries, a fetch log, auto-restart, and a freshness panel on the dashboard. |
+| Role | Person | Owns | Folders |
+|---|---|---|---|
+| **A — Ingestion & ops** | *(name)* | collector, loaders, scheduler, publication, Docker, README run section | `collector/`, `loaders/`, `scheduler/` |
+| **B — Modeling** | *(name)* | dbt project: silver tables, station linking, gold calculations, dbt tests | `dbt/` |
+| **C — Product** | *(name)* | dashboard, sample data, acceptance checks, slides and demo script | `dashboard/`, `scripts/` |
+
+Fill in the names before the day. With a 4th person, split B: silver (B1) and gold (B2).
 
 ## 2. Ground rules
 
-1. **Confirm with the organizers** whether code written before December 8 is allowed. The brief says the team builds the platform "in 6 hours". Until they confirm, preparation means design, docs, environment and throwaway spikes outside the repo.
-2. **The collector starts first, whatever else is late.** Live data lost in the morning can't be recovered.
-3. **Code freeze at T+5:15.** The last 45 minutes are for the fresh-clone test and the presentation.
-4. **Nothing reads raw sources except the loaders.** The dashboard reads published gold tables only.
-5. **The key never enters git.** It stays in `secrets/`, which is ignored.
+1. **Confirm with the organizers** whether code written before December 8 is allowed (the brief says the platform is built "in 6 hours"). Until they confirm, preparation means design, docs, environment and throwaway tests outside the repo.
+2. **The collector starts first, whatever else is late.** Live data missed in the morning can't be recovered.
+3. **P0 before anything else.** P1 starts only when P0's acceptance checks pass ([PRODUCT.md §12](PRODUCT.md#12-acceptance-checks-and-delivery-order)).
+4. **Contracts first.** Interfaces I1–I4 ([ARCHITECTURE.md §7](ARCHITECTURE.md#7-interfaces-between-components)) are fixed, so the three roles work in parallel from T+0 without waiting for each other.
+5. **Code freeze at T+5:15.** The last 45 minutes are for the clean-clone test and the presentation.
+6. **The key never enters git.**
 
-## 3. Design documents (M0)
+## 3. Before the event
 
-| Document | Contents |
-|---|---|
-| [PRODUCT.md](PRODUCT.md) | **Product contract:** product question, KPIs (LB, LT, DQ, DP, UT) with user stories, P0/P1/P2 scope, dashboard layout, acceptance checks |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | Components, cadence, storage layout, **decision log D1–D18**, open questions for M2 |
-| [DATA_MODEL.md](DATA_MODEL.md) | How the three sources connect, lineage, every table with its grain and keys |
-| [MISSIONS.md](MISSIONS.md) | Exact formula, output, sanity check and caveats for missions 1–4, plus our own mission 5 |
-
-## 4. Milestones
-
-### Before the event
-
-| ID | When | Output | Done when |
-|---|---|---|---|
-| **M0 — Design frozen** | Dec 5–6 | `docs/PRODUCT.md` (KPIs, scope, acceptance checks), `docs/ARCHITECTURE.md` (diagram + decision log D1–D18), `docs/DATA_MODEL.md` (every table, grain, source, keys), `docs/MISSIONS.md` (each metric's exact formula and its caveats) | Every teammate can say, without notes, what one row of each silver and gold table is and how lost trips are computed. |
-| **M1 — Environment on every laptop** | Dec 6–7 | Each teammate has the repo, `uv sync`, the key in `secrets/`, and Docker working | `uv run python ingestion/check_sources.py` shows 3 × OK on every laptop. |
-| **M2 — Spikes (throwaway, outside the repo)** | Dec 7 | One page of measured numbers: time and size to convert the largest month (Jun, 1 GB zip) to Parquet; snapshot size per minute; RAM peak | Open questions 1–5 in ARCHITECTURE.md answered with numbers; decisions D5, D7, D11 and D16 confirmed or changed. |
-| **M2b — Roles and rehearsal** | Dec 7 | Named owner per day-of milestone, plus a written 6-hour timeline | Everyone knows their first 30 minutes on the day by heart. |
-
-### On the day (T = start of the build)
-
-| ID | When | Owner | Output | Done when |
+| ID | When | Output | Done when | Status |
 |---|---|---|---|---|
-| **M3 — Live collection running** | T+0:00 → 0:30 | Ingestion | Collector in Docker, raw GBFS files every minute, fetch log (time, feed, status, delay) | 10 consecutive snapshots on disk; `docker kill` on it → it restarts on its own; no gap over 2 minutes. |
-| **M4 — Batch loads** | T+0:15 → 1:30 | Ingestion | Trip loader (all 10 months, or 3 first and the rest in the background) and weather loader (hourly, Jan 1 → today + forecast) | Running each loader twice gives identical row counts. |
-| **M5 — Silver model** | T+1:00 → 2:30 | Modeling | dbt bronze sources + silver tables with tests (unique, not null, accepted values, relationships) | `dbt build` passes; link rate trips → stations ≥ 97% is shown as a test result. |
-| **M6 — P0: Mission 1 + trust KPIs** | T+2:00 → 3:15 | Analytics | `gold.live_board` (LB-01–03), `gold.pipeline_health` (DQ-01–04) | PRODUCT.md acceptance checks for LB and DQ pass as tests: a closed or stale station is never "empty"; stopping the collector lowers freshness coverage; a station already empty at the first poll is labelled "start unknown". |
-| **M7 — P0: Mission 3 (showpiece)** | T+2:45 → 4:00 | Analytics | `gold.demand_profile` (baseline), `gold.lost_trips_station_day` (LT-01), action queue (LT-02) | LT acceptance checks pass as tests: 10 empty minutes at 12/h = 2; an interval crossing an hour uses both rates; reloading the same inputs changes nothing; a station with no baseline shows "estimate unavailable". |
-| **M7b — P1: Missions 2 and 4a** | T+4:00 → 4:45 | Analytics | `gold.top_routes`, `gold.rain_effect` (hourly), `gold.usage_monthly`; the baseline doubles as the Mission 2 heat map | Only started once M6 and M7 pass. Each gold table answers its question in one query and passes its sanity check. |
-| **M8 — Dashboard** | T+3:30 → 4:45 | Dashboard | Streamlit: one page per mission + a data-freshness panel (age of each source) | Runs against live data while the collector is running; reads published gold tables only. |
-| **M9 — Runs anywhere** | T+4:45 → 5:15 | Ingestion | README quickstart; `docker compose up` brings up everything | A teammate who didn't build it clones the repo on their laptop and sees the dashboard. |
-| **M10 — Presentation** | T+5:15 → 6:00 | Everyone | 6–8 slides: architecture, data model, demo script, trade-offs | One timed rehearsal at 12 minutes or less. |
+| **M0 — Design frozen** | Dec 5–6 | README, [PRODUCT.md](PRODUCT.md), [ARCHITECTURE.md](ARCHITECTURE.md), [DATA_MODEL.md](DATA_MODEL.md), this plan | Every teammate has read them and can say, without notes, what one row of each P0 table is and how lost trips are computed. | docs written; **team read-through pending** |
+| **M1 — Environment on every laptop** | Dec 6–7 | Repo cloned, `uv sync`, key in `secrets/`, Docker working | `uv run python scripts/check_sources.py` prints 3 × OK on every laptop. | done on 1 laptop |
+| **M2 — Spikes (throwaway, outside the repo)** | Dec 7 | One page of measured numbers | Open questions in [ARCHITECTURE.md §13](ARCHITECTURE.md#13-open-questions-m2-spikes-before-the-day) answered. | to do |
+| **M2b — Names and rehearsal** | Dec 7 | Names in section 1; everyone walks through their first 30 minutes (section 4) | Each person can start without asking anyone. | to do |
 
-The milestones overlap on purpose so that 3–4 people work in parallel. The critical path is **M3 → M5 → M6 → M7 → M8 → M9**: the P0 release (Missions 1 and 3 with trust KPIs). M7b and the stretch goals only add to it.
+## 4. On the day
 
-### Stretch goals (only after M9 passes)
+### 4.1 Timeline by role (T = start of the build)
 
-- **Data quality:** dbt tests that fail loudly on missing stations, impossible durations and duplicates.
-- **Monitoring:** gaps in collection; an alert when a station stays empty for more than X minutes.
-- **CI:** GitHub Actions running `dbt build` on sample data at each push.
+| Time | A — Ingestion & ops | B — Modeling | C — Product |
+|---|---|---|---|
+| **T+0:00** | Start the collector (**M3**) | dbt project skeleton; bronze sources on the first files | Sample publication with the I4 columns; dashboard skeleton on it |
+| **T+0:30** | Trip and weather loaders (**M4**) | `stg_` views, `dim_station`, `station_id_map` (**M5**) | KPI row, map, action queue on sample data (**M8**) |
+| **T+1:30** | Scheduler + publication (I4) | `trip`, `station_snapshot`, `station_hour`, `weather_hour` (**M5**) | Turn PRODUCT.md §12 acceptance checks into test cases with B |
+| **T+2:30** | `gold.pipeline_health` (DQ, freshness) (**M6**) | `station_interval`, `live_board` (**M6**) | Data-health panel; selected-station view |
+| **T+3:15** | Docker Compose with all services | `demand_profile`, `lost_trips_station_day`, action queue (**M7**) | Switch the dashboard to the real publication |
+| **T+4:00** | P1 tables if P0 passed (**M7b**) | Fix failing checks; help with P1 | Slides and demo script (**M10**) |
+| **T+4:45** | Clean-clone test on C's laptop (**M9**) | Clean-clone test | Clean-clone test, backup screenshots |
+| **T+5:15** | **Code freeze** — rehearsal | Rehearsal | Rehearsal |
 
-## 5. Suggested roles
+**Sync points:** T+1:00, T+2:30, T+4:00, T+5:00. Five minutes each: what's done, what's blocked, what to cut.
 
-| Role | Owns | Milestones |
-|---|---|---|
-| Ingestion & ops | collector, loaders, Docker, README | M3, M4, M9 |
-| Modeling | dbt project, station link, tests | M5 |
-| Analytics | metric definitions, gold tables | M6, M7 |
-| Dashboard & story | Streamlit, slides, demo script | M8, M10 |
+### 4.2 Milestones
 
-With 3 people, merge Analytics with Dashboard.
+| ID | Owner | Output | Done when |
+|---|---|---|---|
+| **M3 — Live collection** | A | Collector in Docker writing [I1](ARCHITECTURE.md#i1--collector--bronze-gbfs-files) files and the fetch log | 10 consecutive snapshots on disk; after `docker kill` it restarts on its own; no gap over 2 minutes. |
+| **M4 — Batch loads** | A | Trip loader ([I2](ARCHITECTURE.md#i2--trip-loader--bronze-trip-files)) and weather loader ([I3](ARCHITECTURE.md#i3--weather-loader--bronze-weather-files)) | Running each twice gives identical files and row counts. |
+| **M5 — Silver** | B | dbt bronze sources and silver tables with tests | `dbt build` passes; at least 97% of trips link to a station (DQ-03). |
+| **M6 — P0: Mission 1 + trust** | B (live board), A (health) | `gold.live_board`, `gold.pipeline_health`, published via [I4](ARCHITECTURE.md#i4--gold--dashboard-publication) | LB and DQ acceptance checks pass: a closed or stale station is never "empty"; stopping the collector lowers freshness coverage; a station empty at the first poll says "start unknown". |
+| **M7 — P0: Mission 3** | B | `gold.demand_profile`, `gold.lost_trips_station_day`, action queue | LT acceptance checks pass: 10 empty minutes at 12/h = 2; an interval crossing an hour uses both rates; reloading changes nothing; a station with no baseline shows "estimate unavailable". |
+| **M7b — P1** | whoever is free first | `gold.top_routes`, `gold.rain_effect`, `gold.usage_monthly`; heat map from `demand_profile` | Started only after M6 and M7 pass; each passes its sanity check ([PRODUCT.md §14](PRODUCT.md#14-p1-and-p2-definitions-sanity-checks-and-talking-points)). |
+| **M8 — Dashboard** | C | Streamlit per [PRODUCT.md §4](PRODUCT.md#4-dashboard-composition-and-actions) | Runs on live data with the collector running; reads published gold only; stopping the collector visibly degrades freshness. |
+| **M9 — Runs anywhere** | A | README run section; `docker compose up` starts everything | Someone who didn't build it clones the repo on their own laptop and sees the dashboard. |
+| **M10 — Presentation** | C, everyone | 6–8 slides, demo script, backup screenshots | One timed rehearsal of 12 minutes or less. |
 
-## 6. Risks and how we handle them
+**Critical path:** M3 → M5 → M6 → M7 → M8 → M9, which is the P0 release.
+
+### 4.3 If we fall behind — cut in this order
+
+1. P2 (today vs usual, next-hour risk).
+2. P1, except the `demand_profile` heat map, which is already built.
+3. Wet/dry weather groups in the baseline: use station × weekday × hour only.
+4. Station linking by name and distance: keep `short_name` only (97.4% of trips).
+5. Dashboard extras: keep the KPI row, map, action queue and health panel.
+
+**Never cut:** the collector, the live board, freshness indicators, the clean-clone test.
+
+### 4.4 Stretch goals (only after M9 passes)
+
+- **Monitoring:** gaps in collection; an alert when a station stays empty too long.
+- **CI:** GitHub Actions running pytest and `dbt build` on sample data at each push.
+- **Access control:** who can read what in the dashboard.
+
+## 5. Risks
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| Collector stops (crash, laptop sleeps, Wi-Fi drops) | Holes in today's data | Docker `restart: unless-stopped`; disable sleep; fetch log shows gaps; collect on two laptops as a backup |
-| GBFS slow or down | Missing snapshots | Timeouts + retries; never crash the loop; mark the gap as "unknown", not "empty" |
-| A 1 GB month doesn't fit in RAM | Load fails | DuckDB streams the CSV to Parquet month by month; never load into pandas |
-| DuckDB file locked | Dashboard errors during the demo | One writer only; the dashboard opens read-only with a retry |
-| Time zone mistakes | Wrong hourly joins | Decision D3 + a test: trip hours peak at 8 am and 5–6 pm NY time |
-| Jury machine differs | Demo fails | Everything in Docker; fresh-clone test in M9 |
-| Key leaked | Access revoked, bad impression | `.gitignore` + a pre-commit check for `private_key` |
+| Collector stops (crash, laptop sleeps, Wi-Fi drops) | Holes in today's data | Docker `restart: unless-stopped`; disable sleep; fetch log shows gaps; run a second collector on another laptop as a backup |
+| GBFS slow or down | Missing snapshots | Timeouts and retries; never crash the loop; the gap becomes `UNKNOWN`, never "empty" |
+| A 1 GB month doesn't fit in RAM | Load fails | DuckDB streams CSV to Parquet month by month; never load trips into pandas |
+| Dashboard reads during a build | Errors mid-demo | It reads published Parquet, never DuckDB (D13) |
+| Time zone mistakes | Wrong hourly joins | D3, plus a test: weekday trips peak at 8 am and 5–6 pm New York time |
+| Jury machine differs | Demo fails | Everything in Docker; clean-clone test in M9 |
+| Key leaked | Access revoked | `.gitignore`, and check every commit for `private_key` |
 
-## 7. Trade-offs to prepare for the jury (draft)
+## 6. Presentation (M10)
 
-- **With one more week:** object storage instead of a local disk; an orchestrator (Dagster) with backfills; a weather-adjusted demand model; real departures from the trip feed instead of snapshot deltas.
-- **What breaks first in production:** the single DuckDB file with one writer; one collector on one machine with no redundancy; a lost-trips estimate that underestimates demand at stations that are often empty.
+The brief asks for four parts; each maps to a document.
+
+1. **Architecture:** the overview diagram and the reason for each component ([ARCHITECTURE.md](ARCHITECTURE.md)).
+2. **Data model:** what one row of each main table is; how stations and time link the three sources ([DATA_MODEL.md §2](DATA_MODEL.md#2-how-the-three-sources-connect)).
+3. **Live demo:** the live board on today's data; one station's shortage timeline and its lost-trips calculation; reload the same data and show nothing changes.
+4. **Trade-offs:**
+   - **With one more week:** object storage instead of a local disk; an orchestrator (Dagster) with backfills; a weather- and season-adjusted demand model; real departures from a trip feed instead of snapshot drops.
+   - **What breaks first in production:** one collector on one machine; local disk growth; the single DuckDB writer; the lost-trips estimate is a lower bound at stations that are often empty.
+
+Talking points (station A vs B example, caveats): [PRODUCT.md §14.5](PRODUCT.md#145-talking-points-for-the-jury).
