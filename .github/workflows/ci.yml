@@ -33,10 +33,10 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           enable-cache: true
       - run: uv sync --frozen
-      - name: ruff check
-        run: uv run ruff check --output-format=github .
-      - name: ruff format
-        run: uv run ruff format --check .
+      - name: make lint — ruff check and format check, the same command as locally
+        env:
+          RUFF_OUTPUT_FORMAT: github   # findings show as annotations on the PR
+        run: make lint
 
   test:
     name: Tests (pytest + dbt)
@@ -59,8 +59,8 @@ jobs:
         run: |
           uv run dbt parse --no-use-colors
           uv run dbt parse --no-use-colors --vars '{"has_trips": true, "has_weather": true}'
-      - name: pytest — unit tests, end-to-end pipeline, lost-trips dbt unit tests
-        run: uv run pytest -v
+      - name: make test — lint, then pytest (unit tests, end-to-end pipeline, lost-trips dbt unit tests)
+        run: make test PYTEST_ARGS=-v
 
   secrets:
     name: Secret scan (gitleaks)
