@@ -94,7 +94,7 @@ data/
     └── current.json                                       written last; points to the latest complete run
 ```
 
-Sizes: about 1,440 GBFS files a day; trip zips 6.6 GB for all 10 months (1.5 GB for the 4 default months); unzipped CSVs (0.75–4 GB per month) are deleted after conversion.
+Sizes: about 1,440 GBFS files a day; trip zips 6.6 GB for all 10 months (1.5 GB for the 4 default months); unzipped CSVs (0.75–1.1 GB per month) are deleted after conversion; Parquet is about 6× smaller than the CSVs (June: 168 MB).
 
 ## 7. Interfaces between components
 
@@ -114,13 +114,13 @@ These contracts let the three owners work in parallel from T+0. Change one only 
 
 ### I2 — trip loader → bronze trip files
 - **Inputs:** `GCS_BUCKET`, `TRIP_MONTHS` (D20).
-- **Files:** zip copied as is; each CSV part converted to Parquet **with every column as text** (no type inference: `7293.10` must stay `7293.10`), plus a `_source_file` column.
-- **Manifest:** `data/raw/trips/_manifest.jsonl`, one line per month loaded: `month`, `object`, `generation`, `md5`, `size`, `parts`, `rows`, `loaded_at_utc`. A month is skipped when the same `generation` is already in the manifest (D11).
+- **Files:** zip copied as is; **every `.csv` inside it, whatever its name** (April uses `…-part1.csv`, June `…_1.csv`), converted to Parquet **with every column as text** (no type inference: `7293.10` must stay `7293.10`), plus a `_source_file` column. Unzip one month, convert with one DuckDB `COPY … TO … (FORMAT parquet)`, then delete the CSVs.
+- **Manifest:** `data/raw/trips/_manifest.jsonl`, one line per month loaded: `month`, `object`, `generation`, `crc32c`, `size`, `parts`, `rows`, `loaded_at_utc`. A month is skipped when the same `generation` is already in the manifest (D11). Don't rely on `md5`: it is empty for some objects (June).
 
 ### I3 — weather loader → bronze weather files
 - **Point:** Central Park, 40.7829, −73.9654 (D12). **Time zone requested:** GMT (D3).
 - **Variables:** `temperature_2m, precipitation, rain, snowfall, wind_speed_10m, weather_code`.
-- **Calls:** archive API from 2026-01-01 to today; forecast API with `past_days=7&forecast_days=2` (D16).
+- **Calls:** archive API from 2026-01-01 to **today at most** (a later `end_date` is rejected with an error); forecast API with `past_days=7&forecast_days=2`. Re-fetch the archive's last 7 days on every run: its recent values are provisional (D16).
 - **Files:** `data/raw/weather/<archive|forecast>/<fetched_at>.json` as received; the request parameters go in `data/raw/weather/_manifest.jsonl`.
 
 ### I4 — gold → dashboard publication
@@ -160,7 +160,7 @@ Business thresholds (`MAX_STATION_REPORT_AGE_SECONDS`, `MAX_HOLD_SECONDS`, `BASE
 ## 9. Running anywhere
 
 - `docker compose up` starts the collector, the scheduler and the dashboard. The only manual step is placing the key in `secrets/gcs-key.json`.
-- Default `TRIP_MONTHS` downloads 1.5 GB (about 3 minutes at the speed we measured). Set all 10 months for the monthly trend (6.6 GB, about 11 minutes).
+- Default `TRIP_MONTHS` downloads 1.5 GB (about 2.5 minutes at the 10.5 MB/s we measured). All 10 months: 6.6 GB, about 11 minutes. Download dominates: converting a month takes seconds.
 - Without the key, the platform still runs: live board, weather and health work; history-based KPIs show "estimate unavailable".
 
 ## 10. Security
@@ -189,9 +189,12 @@ Checked on Dec 5, 2026; re-check at T+0 with `scripts/check_sources.py`.
 - Quality (April): 0 duplicate `ride_id`; 1,939 trips with no start station and 10,498 with no end station; 766 over 24 h; 0 negative and 0 under 1 min.
 - Link: start station ID = live `short_name` for 98% of stations, 97.4% of trips. The 44 others are moved or re-coded stations 40–150 m from a live one (e.g. `5561.06` → `5561.08`, same name).
 - April: 72% of trips on e-bikes, 84% by members.
+- June (largest month): 6 CSV parts, 5.38M rows, 0 duplicate `ride_id`; the zip is barely compressed (1,003 MB for 1,051 MB of CSV). Station link by `short_name`: 98.46% of trips.
+- Across April and June: no trip station ID changes name, and none moves more than 150 m. 5 IDs carry a suffix variant (`5303.06_`, `3184.07_OLD`) for the same station; they are 0.01% of trips and fall to the name match in D2.
 
 **Weather (Open-Meteo)**
 - Archive `archive-api.open-meteo.com/v1/archive` and forecast `api.open-meteo.com/v1/forecast` both answer without a key.
+- The archive **does not lag**: it returns every hour up to the end of today, including hours still in the future, filled with model values. It rejects an `end_date` after today. For the last 8 days, archive and forecast differ by up to 2.6 °C, so recent archive values are provisional.
 - April's two quietest days were its rainiest (24.6 mm → 39k trips; 6.9 mm → 52k), yet the daily averages for wet and dry weekdays barely differ: the effect shows only at the hourly grain (D10).
 
 ## 12. Decision log
@@ -201,7 +204,7 @@ All decisions are **adopted** for v1. A change needs a PR that edits this table.
 | # | Decision | Why / evidence |
 |---|---|---|
 | D1 | **Station key = live `station_id`, stored as text.** | IDs mix UUIDs and numbers; all status rows join station information. |
-| D2 | **Trips link to stations through `silver.station_id_map`:** `short_name` first, then exact name, then the nearest live station within 150 m. The method is stored; ambiguous IDs stay unresolved. | `short_name` covers 97.4% of trips; leftovers are relocated stations. |
+| D2 | **Trips link to stations through `silver.station_id_map`:** `short_name` first, then exact name, then the nearest live station within 150 m. The method is stored; ambiguous IDs stay unresolved. | `short_name` covers 97.4% (April) and 98.5% (June) of trips; leftovers are relocated stations. IDs are stable across months (M2). |
 | D3 | **Store UTC; derive New York local time; join sources on the UTC hour; group "hour of day" in New York time.** Weather is requested in GMT. | Trips are naive NY time, GBFS is Unix seconds. A UTC key is never ambiguous at daylight-saving changes. |
 | D4 | **Two independent conditions per snapshot.** Rental: `UNKNOWN` → `INACTIVE` → `RENTALS_DISABLED` → `EMPTY` → `AVAILABLE`. Return: `UNKNOWN` → `INACTIVE` → `RETURNS_DISABLED` → `FULL` → `AVAILABLE`. | A station can rent while refusing returns. From PRODUCT.md §8. |
 | D5 | **Evidence is `UNKNOWN` when the station report or the feed is older than 300 s, or the collector is 2 polls late.** Intervals use sample-and-hold, capped at 2 polls; changes are timed with `last_reported`. | Active stations report every 2–4 min (p99 215 s). |
@@ -215,15 +218,21 @@ All decisions are **adopted** for v1. A change needs a PR that edits this table.
 | D13 | **The dashboard reads Parquet published under a new `run_id`; `current.json` is written last.** | Reading Parquet never locks DuckDB; a failed run leaves the previous publication intact. |
 | D14 | **Snapshot files are named by the feed's `last_updated`.** | Re-fetching the same snapshot rewrites an identical file: no duplicates after a restart. |
 | D15 | **Capacity comes from `station_information`, never from the counts.** | Counts don't add up to capacity in 816 stations. |
-| D16 | **Weather per UTC hour: the archive value when it exists, otherwise the latest forecast.** Forecast hours stay labelled as forecasts. | The archive lags real time by a few days; the forecast's `past_days=7` covers the gap. |
+| D16 | **Weather per UTC hour: hours before the current hour take the latest archive fetch; the current hour and later take the latest forecast.** Each row keeps its `source`. | Changed after M2: the archive doesn't lag, it fills recent and even future hours with model values, so "archive when it exists" would label forecasts as observations. Recent archive values are provisional, hence the 7-day re-fetch (I3). |
 | D17 | **Each live cycle rebuilds all of today from today's clean snapshots.** | About 3.5M rows a day: seconds in DuckDB. No late-data logic needed. |
 | D18 | **`last_reported` before 2020 counts as missing.** | 42 decommissioned stations report `86400`. |
 | D19 | **Repository layout by component** (section 5), dbt folders by medallion layer. | Each owner works in their own folders. |
 | D20 | **Default `TRIP_MONTHS` = Jan, Feb, Mar, Oct** (1.5 GB); all 10 months on the demo machine. | Exactly the months the baseline needs (D8), fast for the jury. Monthly trend (P1) needs all 10. |
 
-## 13. Open questions (M2 spikes, before the day)
+## 13. M2 spike results (Dec 5)
 
-1. Time, disk and RAM to convert the largest month (June, 1 GB zip) to Parquet.
-2. How many days the Open-Meteo archive lags (D16).
-3. Trip station IDs that map to two live stations, or two IDs to one station (D2).
-4. P2 only: does the snapshot-drop estimate (D7) show peaks around 8 am and 5–6 pm?
+Measured outside the repo; only the numbers are kept here.
+
+| # | Question | Answer | Effect |
+|---|---|---|---|
+| 1 | Time, disk and RAM to load the largest month (June, 1 GB zip)? | Download 100 s (10.5 MB/s). Unzip 5 s → 1 GB of CSV. DuckDB `COPY` to all-text Parquet: **4 s, 1.3 GB peak RAM** with a 2 GB cap → 168 MB. | D11 confirmed; no streaming tricks needed. Download is the only slow step. |
+| 2 | How many days does the Open-Meteo archive lag? | **None**: it serves hours up to the end of today, the recent ones being provisional model values. A future `end_date` is an error. | D16 changed; I3 caps `end_date` and re-fetches 7 days. |
+| 3 | Do trip station IDs map ambiguously? | No ID with two names; no ID moved over 150 m (April vs June); no duplicate live `short_name`. 5 suffix variants (`_`, `_OLD`) = 0.01% of trips. | D2 confirmed as is. |
+| 4 | P2: do snapshot drops (D7) peak at 8 am and 5–6 pm? | Not measured: needs hours of live collection. | Check on the day if P2 is reached. |
+
+Loader details found on the way: CSV part names differ between months, and `md5` can be empty in GCS (I2 updated).
