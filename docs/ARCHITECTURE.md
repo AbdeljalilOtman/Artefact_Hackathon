@@ -69,12 +69,13 @@ dbt/               dbt project (DuckDB)                          owner: B — Mo
   models/silver/core/      clean, linked tables
   models/gold/             business tables + published tables
 dashboard/         Streamlit app                                 owner: C — Product
+common/            shared settings (common/settings.py reads .env)    all
 scripts/           one-off helpers (check_sources.py, sample data)
 tests/             pytest for Python code; dbt tests live in dbt/
 docs/              this documentation
 data/              git-ignored: raw files, warehouse, publications
 secrets/           git-ignored: gcs-key.json
-docker-compose.yml, Dockerfile, pyproject.toml, uv.lock, .env.example
+docker-compose.yml, Dockerfile, .dockerignore, pyproject.toml, uv.lock, .env.example
 ```
 
 ## 6. Storage layout
@@ -154,12 +155,15 @@ P1 tables (`demand_profile`, `top_routes`, `rain_effect`, `usage_monthly`) are a
 | `DATA_DIR` | `data` | all |
 | `BUSINESS_TIMEZONE` | `America/New_York` | dbt |
 | `TRANSFORM_INTERVAL_SECONDS` | `60` | scheduler |
+| `DBT_PROJECT_DIR`, `DBT_PROFILES_DIR` | `dbt` | dbt, run from the repo root |
 
 Business thresholds (`MAX_STATION_REPORT_AGE_SECONDS`, `MAX_HOLD_SECONDS`, `BASELINE_MIN_SAMPLE_HOURS`, `WET_HOUR_THRESHOLD_MM`, …) are defined, with their reasons, in [PRODUCT.md §10](PRODUCT.md#10-proposed-configuration). They are dbt variables, copied into every `run_metadata.json`.
 
 ## 9. Running anywhere
 
-- `docker compose up` starts the collector, the scheduler and the dashboard. The only manual step is placing the key in `secrets/gcs-key.json`.
+- `docker compose up --build` starts the collector, the scheduler and the dashboard from **one image** (`Dockerfile`, dependencies installed exactly from `uv.lock`). The only manual step is placing the key in `secrets/gcs-key.json`; it is mounted read-only into the scheduler only, and `.dockerignore` keeps it, `.env` and `data/` out of the image.
+- All data lives in the Docker volume `bikeops-data` (mounted at `/app/data`; read-only for the dashboard). A named volume avoids file-permission problems on any OS. Inspect it with `docker compose exec collector ls data/raw`; reset it with `docker compose down -v`.
+- Outside Docker (development and tests), the same code runs with `uv run`, using `./data`.
 - Default `TRIP_MONTHS` downloads 1.5 GB (about 2.5 minutes at the 10.5 MB/s we measured). All 10 months: 6.6 GB, about 11 minutes. Download dominates: converting a month takes seconds.
 - Without the key, the platform still runs: live board, weather and health work; history-based KPIs show "estimate unavailable".
 
@@ -223,6 +227,7 @@ All decisions are **adopted** for v1. A change needs a PR that edits this table.
 | D18 | **`last_reported` before 2020 counts as missing.** | 42 decommissioned stations report `86400`. |
 | D19 | **Repository layout by component** (section 5), dbt folders by medallion layer. | Each owner works in their own folders. |
 | D20 | **Default `TRIP_MONTHS` = Jan, Feb, Mar, Oct** (1.5 GB); all 10 months on the demo machine. | Exactly the months the baseline needs (D8), fast for the jury. Monthly trend (P1) needs all 10. |
+| D21 | **Stack, pinned in `uv.lock`:** Python 3.12 (uv 0.11), DuckDB 2.0.1, dbt-core 1.12.8 + dbt-duckdb 1.11.1, Streamlit 1.68, google-cloud-storage 3.17, httpx 0.29, pandas 3.1, pyarrow 26, tenacity 9.2, plotly 7.2; dev: pytest, ruff. One Docker image (`ghcr.io/astral-sh/uv:python3.12-bookworm-slim` + git), three Compose services, one named data volume. | Chosen in M0 (no server, fast on a laptop, tests and lineage in dbt, one-command start); set up and verified in M1: `docker compose build`, `dbt debug` and the source check pass in the container. |
 
 ## 13. M2 spike results (Dec 5)
 

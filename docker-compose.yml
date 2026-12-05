@@ -1,0 +1,38 @@
+# BikeOps platform: `docker compose up --build`, then open http://localhost:8501
+# Architecture: docs/ARCHITECTURE.md. All data lives in the named volume `bikeops-data` (works on any OS, no permission issues).
+
+x-service: &service
+  build: .
+  image: bikeops:latest
+  env_file:
+    - path: .env
+      required: false
+  restart: unless-stopped
+
+services:
+  collector:
+    <<: *service
+    command: ["python", "-m", "collector"]
+    volumes:
+      - bikeops-data:/app/data
+
+  scheduler:
+    <<: *service
+    command: ["python", "-m", "scheduler"]
+    environment:
+      GOOGLE_APPLICATION_CREDENTIALS: /app/secrets/gcs-key.json
+    volumes:
+      - bikeops-data:/app/data
+      - ./secrets:/app/secrets:ro
+
+  dashboard:
+    <<: *service
+    command: ["streamlit", "run", "dashboard/app.py", "--server.port=8501", "--server.address=0.0.0.0",
+              "--server.headless=true", "--browser.gatherUsageStats=false"]
+    ports:
+      - "8501:8501"
+    volumes:
+      - bikeops-data:/app/data:ro
+
+volumes:
+  bikeops-data:

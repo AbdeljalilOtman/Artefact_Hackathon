@@ -59,6 +59,7 @@ Details and the reasons behind each choice: [ARCHITECTURE.md](docs/ARCHITECTURE.
 | `scheduler/` | Loop: loaders → dbt → publish | A — Ingestion |
 | `dbt/` | bronze → silver → gold models and tests | B — Modeling |
 | `dashboard/` | Streamlit app | C — Product |
+| `common/` | Shared settings read from `.env` | all |
 | `scripts/` | Helpers (`check_sources.py`, sample data) | all |
 | `tests/` | pytest | all |
 | `docs/` | Plan, product contract, architecture, data model | all |
@@ -72,22 +73,29 @@ Requires [uv](https://docs.astral.sh/uv/) (it installs Python 3.12) and Docker.
 uv sync
 cp .env.example .env
 mkdir -p secrets && cp /path/to/gcs-key.json secrets/gcs-key.json
-uv run python scripts/check_sources.py
+uv run python scripts/check_sources.py      # OK for the GCS bucket, the GBFS feed and the weather API
+uv run pytest                                # smoke tests
+uv run --env-file .env dbt debug             # dbt connects to data/warehouse.duckdb
 ```
 
-The check should print `OK` for the GCS bucket, the GBFS feed and the weather API.
+The same checks inside Docker:
+
+```bash
+docker compose build
+docker compose run --rm --no-deps scheduler python scripts/check_sources.py
+```
 
 The service-account key lives in `secrets/`, which git ignores. **Never commit it**, and never paste it in a chat or an issue.
 
 ## Run
 
-*Filled in on the day as each component lands (milestone M9).* Target:
-
 ```bash
-docker compose up
+docker compose up --build
 ```
 
-then open the dashboard at `http://localhost:8501`.
+Then open the dashboard at `http://localhost:8501`. Data is kept in the Docker volume `bikeops-data`; `docker compose down -v` deletes it.
+
+*Status:* the stack is in place (M1) and the dashboard shows a placeholder. The collector and scheduler exit with "not implemented yet" until milestones M3 and M4; this section gets its final, tested commands in M9.
 
 ## Working rules
 

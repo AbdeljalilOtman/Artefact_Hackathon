@@ -1,0 +1,8 @@
+# The warehouse is a local DuckDB file under DATA_DIR (docs/ARCHITECTURE.md §6). Paths are relative to the repo root.
+bikeops:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      path: "{{ env_var('DATA_DIR', 'data') }}/warehouse.duckdb"
+      threads: 4
