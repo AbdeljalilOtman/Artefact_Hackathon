@@ -1,0 +1,23 @@
+[project]
+name = "bikeshare"
+version = "0.1.0"
+description = "Add your description here"
+requires-python = ">=3.12"
+dependencies = [
+    "dbt-duckdb>=1.11.1",
+    "duckdb>=2.0.1",
+    "google-cloud-storage>=3.17.3",
+    "httpx>=0.29.0",
+    "pandas>=3.1.2",
+    "plotly>=7.2.0",
+    "pyarrow>=26.0.1",
+    "python-dotenv>=1.2.4",
+    "streamlit>=1.68.0",
+    "tenacity>=9.2.1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
