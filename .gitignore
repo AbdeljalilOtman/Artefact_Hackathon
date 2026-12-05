@@ -1,0 +1,19 @@
+# Secrets
+*.json.key
+*-key.json
+gcs-key.json
+.env
+
+# Data
+data/
+*.duckdb
+*.duckdb.wal
+
+# Python
+__pycache__/
+.venv/
+
+# dbt
+dbt/target/
+dbt/logs/
+dbt/dbt_packages/
