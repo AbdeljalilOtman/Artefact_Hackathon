@@ -48,7 +48,7 @@ models:
         data_tests:
           - at_most:
               arguments:
-                value: 150
+                value: "{{ var('link_max_distance_m') }}"
               config:
                 severity: warn
   - name: trip

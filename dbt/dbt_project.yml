@@ -1,5 +1,5 @@
 # BikeOps dbt project. Layers and tables: docs/DATA_MODEL.md. Run from the repo root:
-#   uv run dbt build        (DBT_PROJECT_DIR and DBT_PROFILES_DIR point here, see .env.example)
+#   uv run --env-file .env dbt build   (.env sets DBT_PROJECT_DIR and DBT_PROFILES_DIR to dbt/)
 name: bikeops
 version: "1.0.0"
 config-version: 2
@@ -29,7 +29,8 @@ models:
       +schema: gold
       +materialized: table
 
-# Business thresholds — values and reasons in docs/PRODUCT.md §10. Copied into every run_metadata.json.
+# Business thresholds — values and reasons in docs/PRODUCT.md §10. The limits the dashboard also shows
+# (PUBLISHED_VARS in scheduler/pipeline.py) are copied into every run_metadata.json under "config".
 vars:
   business_timezone: "America/New_York"
   max_station_report_age_seconds: 300
@@ -42,6 +43,8 @@ vars:
   weather_min_sample_hours: 8
   wet_hour_threshold_mm: 0.1
   link_max_distance_m: 150
+  min_trip_link_coverage: 0.97   # DQ-03 floor (test assert_trip_start_link_coverage)
+  max_weather_age_seconds: 7200  # FRESH-weather limit shown on the dashboard (the loader fetches hourly)
   # MVP additions (Mission 1)
   live_window_hours: 24          # station_snapshot keeps this many hours before the calculation time
   maintenance_min_disabled_share: 0.3  # disabled bikes + docks, as a share of capacity, for "review maintenance" (about p95)

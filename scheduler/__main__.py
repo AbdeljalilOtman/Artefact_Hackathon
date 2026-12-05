@@ -5,10 +5,10 @@ import logging
 import sys
 
 from common.settings import load_settings
-from scheduler.pipeline import cycle, run_forever
+from scheduler.pipeline import run_forever, run_once
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 settings = load_settings()
 if "--once" in sys.argv:
-    sys.exit(0 if cycle(settings) == "published" else 1)
+    sys.exit(0 if run_once(settings) == "published" else 1)
 run_forever(settings)

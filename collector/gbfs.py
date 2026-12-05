@@ -123,6 +123,9 @@ class Collector:
             self.next_due[feed] = now + interval
             if record:
                 log.info("%s %s last_updated=%s", feed, record["outcome"], record["last_updated"])
+        if not self.next_due:  # the index lists none of the polled feeds: retry later instead of crashing
+            log.warning("the gbfs index lists none of %s", (STATUS_FEED, *SLOW_FEEDS))
+            return float(ERROR_RETRY_S)
         return max(1.0, min(self.next_due.values()) - time.monotonic())
 
     def run_forever(self) -> None:

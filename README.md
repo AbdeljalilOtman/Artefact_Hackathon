@@ -61,10 +61,13 @@ Details and the reasons behind each choice: [ARCHITECTURE.md](docs/ARCHITECTURE.
 | `scheduler/` | Loop: dbt build → publish (calls no source) | A — Ingestion |
 | `dbt/` | bronze → silver → gold models and tests | B — Modeling |
 | `dashboard/` | Streamlit app | C — Product |
-| `common/` | Shared settings read from `.env` | all |
-| `scripts/` | Helpers (`check_sources.py`, `status.py` for `make status`, sample data) | all |
+| `common/` | Shared settings read from `.env`, raw-file helpers, display formatting shared by the dashboard and `make status` | all |
+| `scripts/` | Helpers: `check_sources.py`, `status.py` (for `make status`) | all |
 | `tests/` | pytest | all |
 | `docs/` | Plan, product contract, architecture, data model | all |
+| `Makefile` | The commands below (`make` lists them) | A — Ingestion |
+| `.streamlit/` | Dashboard theme (light and dark) | C — Product |
+| `.github/` | CI workflow | all |
 | `data/`, `secrets/` | Git-ignored: raw files, warehouse, publications; the GCS key | — |
 
 ## Setup
@@ -76,7 +79,7 @@ uv sync
 cp .env.example .env
 mkdir -p secrets && cp /path/to/gcs-key.json secrets/gcs-key.json
 uv run python scripts/check_sources.py      # OK for the GCS bucket, the GBFS feed and the weather API
-uv run pytest                                # unit tests + end-to-end acceptance checks (about 10 s)
+uv run pytest                                # 28 tests: unit + end-to-end acceptance checks (about 20 s)
 uv run --env-file .env dbt debug             # dbt connects to data/warehouse.duckdb
 ```
 
@@ -95,14 +98,15 @@ The service-account key lives in `secrets/`, which git ignores. **Never commit i
 make up
 ```
 
-Then open the dashboard at `http://localhost:8501`. The first publication appears about 1 minute after start-up; the trip history (1.5 GB) lands about 3 minutes later. `make up` creates `.env` from `.env.example` when it is missing, and says so when `secrets/gcs-key.json` is absent (the live board and weather still work; the trip history is skipped).
+Then open the dashboard at `http://localhost:8501`. The first publication appears about 1 minute after start-up. The 4 default trip months (1.5 GB) download and convert in about 6 minutes; the next cycle then rebuilds the history tables (about a minute) and the lost-trip estimates appear. `make up` creates `.env` from `.env.example` when it is missing, and says so when `secrets/gcs-key.json` is absent (the live board and weather still work; the trip history is skipped).
 
 | Command | Does |
 |---|---|
 | `make up` | Build and start the four services, then print the dashboard URL |
 | `make status` | Services, latest publication, data age, data-health measures; exits 1 when nothing is published or the data is stale |
 | `make logs` | Follow the logs (one service: `make logs s=scheduler`) |
-| `make test` | Lint, then pytest: the same commands as CI |
+| `make lint` | Ruff lint and format check, as in CI |
+| `make test` | Lint, then pytest: CI's lint and test steps (CI also runs `dbt parse`, a gitleaks scan and the Docker build with a smoke test) |
 | `make down` | Stop the services, keep the data |
 | `make reset` | Delete all data (the `bikeops-data` volume, trips included) after confirmation |
 
@@ -113,13 +117,13 @@ Then open the dashboard at `http://localhost:8501`. The first publication appear
 | `collector` | Lands every GBFS snapshot in `data/raw/gbfs` (60 s) | `docker compose logs -f collector` |
 | `loaders` | Lands trip zips (GCS) and weather (Open-Meteo) in `data/raw` | `docker compose logs -f loaders` |
 | `scheduler` | `dbt build` over `data/raw`, then publishes gold (60 s) | `docker compose logs -f scheduler` |
-| `dashboard` | Mission 1 live board on the latest publication | `http://localhost:8501` |
+| `dashboard` | Missions 1 and 3 on the latest publication: Map, Action queue, Lost trips, Data health | `http://localhost:8501` |
 
 Without Docker, run each service in its own terminal with `uv run --env-file .env python -m collector` (or `loaders`, `scheduler`), then `uv run streamlit run dashboard/app.py`.
 
 ## Working rules
 
 - One branch per milestone or task, merged into `main` through a pull request; keep PRs small.
-- **CI must be green before merging** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): ruff, pytest with the dbt checks, a gitleaks secret scan of the whole history, and a Docker build with a smoke test. Run the same checks locally with `make test`.
+- **CI must be green before merging** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): ruff, pytest with the dbt checks, a gitleaks secret scan of the whole history, and a Docker build with a smoke test. `make test` runs the lint and pytest steps locally.
 - A change to a contract (interfaces I1–I4, table names, KPI formulas) updates the matching doc in the same PR.
 - Only the collector and the loaders call the sources; the scheduler reads `data/raw` only; the dashboard reads published gold tables only.

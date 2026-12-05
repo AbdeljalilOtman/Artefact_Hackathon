@@ -27,7 +27,7 @@ Fill in the names before the day. With a 4th person, split B: silver (B1) and go
 | ID | When | Output | Done when | Status |
 |---|---|---|---|---|
 | **M0 — Design frozen** | Dec 5–6 | README, [PRODUCT.md](PRODUCT.md), [ARCHITECTURE.md](ARCHITECTURE.md), [DATA_MODEL.md](DATA_MODEL.md), this plan | Every teammate has read them and can say, without notes, what one row of each P0 table is and how lost trips are computed. | docs written; **team read-through pending** |
-| **M1 — Stack and environment** | Dec 5 | Stack pinned and installed (D21): installable Python project with one package per component, shared settings, dbt project with medallion folders, Dockerfile, `docker-compose.yml` (collector, scheduler, dashboard), smoke tests | `uv run pytest` passes; `dbt debug` passes locally and in the container; `docker compose build` succeeds; the source check prints 3 × OK **from the scheduler container**; the dashboard placeholder answers on port 8501. | **done** (Dec 5) |
+| **M1 — Stack and environment** | Dec 5 | Stack pinned and installed (D21): installable Python project with one package per component, shared settings, dbt project with medallion folders, Dockerfile, `docker-compose.yml` (4 services: collector, loaders, scheduler, dashboard), smoke tests | `uv run pytest` passes; `dbt debug` passes locally and in the container; `docker compose build` succeeds; the source check prints 3 × OK **from the loaders container** (`docker compose run --rm --no-deps loaders python scripts/check_sources.py`); the dashboard placeholder answers on port 8501. | **done** (Dec 5) |
 | **M2 — Spikes (throwaway, outside the repo)** | Dec 5 | One page of measured numbers: [ARCHITECTURE.md §13](ARCHITECTURE.md#13-m2-spike-results-dec-5) | Questions 1–3 answered; D16 changed, D2 and D11 confirmed. Question 4 (P2 only) needs live hours: on the day. | **done** (Dec 5) |
 | **M2b — Names and rehearsal** | Dec 7 | Names in section 1; everyone walks through their first 30 minutes (section 4) | Each person can start without asking anyone. | to do |
 
@@ -37,12 +37,13 @@ To de-risk the day, a minimal version of the critical path was built and verifie
 
 | Milestone | State | What exists | Verified by |
 |---|---|---|---|
-| **M3 — Live collection** | **done** | `collector/` lands I1 files and the fetch log | `tests/test_collector.py`; in Docker, restarts by itself after a crash |
+| **M3 — Live collection** | **done** | `collector/` lands I1 files and the fetch log | `tests/test_collector.py`; in Docker, restarts by itself after a crash (`docker compose exec collector sh -c 'kill -INT 1'`) |
 | **M4 — Batch loads** | **done** | `loaders/` service lands the zips (by generation, crc32c), all-text Parquet and weather responses (D22) | `tests/test_loaders.py`; 4 default months: 11.07M rows, CSV = Parquet |
 | **M5 — Silver** | **done** | `dim_station`, `station_snapshot`, `weather_hour`, `station_id_map` (D2), `trip`, `trip_rejects`, `station_hour` | dbt tests; **DQ-03 = 99.7%** (short_name 2,459 IDs, name 71, nearest ≤ 145 m 31, unmatched 17) |
-| **M6 — P0 Mission 1 + trust** | **done for Mission 1** | `station_interval`, `live_board`, `pipeline_health` (DQ-01, freshness), published via I4 | `tests/test_pipeline.py` (end to end) and dbt tests; the LB checks of §12 pass |
-| **M7 — P0 Mission 3** | **done** | `demand_profile` (cold months), `lost_trips_segment`, `lost_trips_station_day`, LT-02 on `live_board`, DQ-02/03/04 and LT-01 in `pipeline_health`; history rebuilt only after a trip load (D24) | dbt unit tests for the LT examples (12/h × 10 min = 2; 08:50–09:10 at 12 then 24/h = 6); `tests/test_pipeline.py` (baseline used, "estimate unavailable" without one); weekday demand peaks at 8 am |
-| **M8 — Dashboard** | **P0 done** | KPI row (incl. LT-01, LT-02), map (WebGL and fallback), action queue ranked by LT-02, lost trips by station, selected station (timeline + hour-by-hour calculation), data-health panel | Seen in the browser on live data |
+| **M6 — P0 Mission 1 + trust** | **done for Mission 1** | `station_interval`, `live_board`, `pipeline_health` (DQ-01, freshness), published via I4 | `tests/test_pipeline.py` (end to end) and dbt tests; the LB checks of §12 that have a test pass (its last column) |
+| **M7 — P0 Mission 3** | **done** | `demand_profile` (cold months), `lost_trips_segment`, `lost_trips_station_day`, LT-02 on `live_board`, DQ-02/03/04 and LT-01 in `pipeline_health`; history models rebuilt only when the trip manifest or the dbt code changes (D24) | dbt unit tests for the LT examples (12/h × 10 min = 2; 08:50–09:10 at 12 then 24/h = 6); `tests/test_pipeline.py` (baseline used, "estimate unavailable" without one); weekday demand peaks at 8 am |
+| **M7b — P1** | **not started** | Nothing yet: `top_routes`, `rain_effect`, `usage_monthly` and the `demand_profile` heat map are not built | — |
+| **M8 — Dashboard** | **P0 done** | Header with a freshness badge; 6 KPI tiles (LB-01, LB-02, LT-02, LT-01, DQ-01, data age); four views: **Map** (default, WebGL and fallback), **Action queue** (ranked by LT-02), **Lost trips** (LT-03, stations ranked, one station's timeline + hour-by-hour calculation), **Data health** | Seen in the browser on live data |
 | **M9 — Runs anywhere** | ready to test | `make up` starts the four services (`docker compose up --build` underneath); `make status` reports whether the data is fresh | Clean-clone test still to do |
 
 ## 4. On the day
@@ -66,7 +67,7 @@ To de-risk the day, a minimal version of the critical path was built and verifie
 
 | ID | Owner | Output | Done when |
 |---|---|---|---|
-| **M3 — Live collection** | A | Collector in Docker writing [I1](ARCHITECTURE.md#i1--collector--bronze-gbfs-files) files and the fetch log | 10 consecutive snapshots on disk; after a crash (simulate one with `docker compose exec collector kill -INT 1`; `docker kill` counts as a manual stop and is never restarted) it restarts on its own; no gap over 2 minutes. |
+| **M3 — Live collection** | A | Collector in Docker writing [I1](ARCHITECTURE.md#i1--collector--bronze-gbfs-files) files and the fetch log | 10 consecutive snapshots on disk; after a crash (simulate one with `docker compose exec collector sh -c 'kill -INT 1'`; the image has no `kill` binary, so `docker compose exec collector kill -INT 1` fails; `docker kill` counts as a manual stop and is never restarted) it restarts on its own; no gap over 2 minutes. |
 | **M4 — Batch loads** | A | Trip loader ([I2](ARCHITECTURE.md#i2--trip-loader--bronze-trip-files)) and weather loader ([I3](ARCHITECTURE.md#i3--weather-loader--bronze-weather-files)), run by the `loaders` service before and apart from the scheduler (D22) | The original zips and every weather response are on disk as received, and their checksums match the manifests; each Parquet month has as many rows as its CSVs; running each loader twice adds no files for trips and no duplicate rows. |
 | **M5 — Silver** | B | dbt bronze sources and silver tables with tests | `dbt build` passes; at least 97% of trips link to a station (DQ-03). |
 | **M6 — P0: Mission 1 + trust** | B (live board), A (health) | `gold.live_board`, `gold.pipeline_health`, published via [I4](ARCHITECTURE.md#i4--gold--dashboard-publication) | LB and DQ acceptance checks pass: a closed or stale station is never "empty"; stopping the collector lowers freshness coverage; a station empty at the first poll says "start unknown". |
@@ -81,7 +82,7 @@ To de-risk the day, a minimal version of the critical path was built and verifie
 ### 4.3 If we fall behind — cut in this order
 
 1. P2 (today vs usual, next-hour risk).
-2. P1, except the `demand_profile` heat map, which is already built.
+2. P1. The `demand_profile` heat map is the cheapest P1 item: its table is already built, the heat map is not.
 3. Wet/dry weather groups in the baseline: use station × weekday × hour only.
 4. Station linking by name and distance: keep `short_name` only (97.4% of trips).
 5. Dashboard extras: keep the KPI row, map, action queue and health panel.

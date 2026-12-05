@@ -13,33 +13,8 @@ from datetime import UTC, datetime
 
 import pandas as pd
 
+from common.display import age_text, limits, measure_ok, measure_text
 from common.settings import load_settings
-
-MAX_FEED_AGE_S = 300  # dbt var max_feed_age_seconds, the dashboard's stale limit
-
-
-def age_text(seconds: float) -> str:
-    seconds = max(int(seconds), 0)
-    if seconds < 120:
-        return f"{seconds} s"
-    if seconds < 7200:
-        return f"{seconds // 60} min"
-    return f"{seconds / 3600:.1f} h"
-
-
-def measure_text(row, timezone: str) -> str:
-    measure_id, value, numerator, denominator = row.measure_id, row.value, row.numerator, row.denominator
-    if pd.isna(value):  # a timestamp measure such as COLLECTION-start
-        if pd.isna(row.source_time_utc):
-            return "n/a"
-        return pd.Timestamp(row.source_time_utc).tz_localize("UTC").tz_convert(timezone).strftime("%H:%M NY")
-    if measure_id == "FRESH-trips":
-        return f"{numerator:.0f} of {denominator:.0f} months"
-    if measure_id.startswith("FRESH-"):
-        return age_text(value)
-    if measure_id == "LT-01":
-        return f"{value:,.0f} trips"
-    return f"{value:.1%}"
 
 
 def main() -> int:
@@ -56,7 +31,7 @@ def main() -> int:
 
     latest = meta.get("latest_snapshot_utc")
     age = (datetime.now(UTC) - pd.Timestamp(latest).to_pydatetime()).total_seconds() if latest else None
-    fresh = age is not None and age <= MAX_FEED_AGE_S
+    fresh = age is not None and age <= limits(meta)["max_feed_age_seconds"]
     verdict = "fresh" if fresh else "STALE: is the collector or the scheduler stopped? make logs"
     print(f"Publication  {run_id}")
     print(f"Live data    {age_text(age) + ' old' if age is not None else 'none'} · {verdict}")
@@ -68,8 +43,11 @@ def main() -> int:
     if health_path.exists():
         print("\nData health")
         for row in pd.read_parquet(health_path).itertuples():
-            text = measure_text(row, settings.business_timezone)
-            print(f"  {row.measure_id:<17}{text:<16}{row.label}")
+            ok = measure_ok(row, limits(meta))
+            mark = " " if ok is None else ("✓" if ok else "⚠")
+            print(
+                f"  {mark} {row.measure_id:<17}{measure_text(row, settings.business_timezone):<16}{row.label}"
+            )
     return 0 if fresh else 1
 
 

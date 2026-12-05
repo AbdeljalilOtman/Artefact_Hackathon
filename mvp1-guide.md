@@ -1,6 +1,6 @@
 # BikeOps MVP 1 guide
 
-The live board shows which NYC Citi Bike stations are empty or full and how long each shortage has been observed.
+The live board shows which NYC Citi Bike stations are empty or full and how long each shortage has been observed. The **Lost trips** view (Mission 3) estimates the trips probably lost today; the estimate needs the trip history, so a Google Cloud key.
 
 ## Start the live board
 
@@ -11,7 +11,9 @@ The live board shows which NYC Citi Bike stations are empty or full and how long
    docker compose up --build -d collector scheduler dashboard
    ```
 
-3. Open [http://localhost:8501](http://localhost:8501). After the first image build finishes, allow about 1–2 minutes for the first publication.
+   With `make` installed, `make up` does the same for all four services (`docker compose up --build -d`) and prints the dashboard URL.
+
+3. Open [http://localhost:8501](http://localhost:8501). After the first image build finishes, allow about 1 minute for the first publication.
 
 These three services use the public Citi Bike feed. Default settings work without a `.env` file or a Google Cloud key.
 
@@ -24,7 +26,7 @@ docker compose logs -f collector scheduler
 
 The collector should log `station_status new` as snapshots arrive. The scheduler should log `published` once dbt finishes and the output is ready. Press `Ctrl+C` to leave the log view. The services keep running in the background.
 
-On the dashboard, check the **Empty stations** and **Full stations** counts. The **Action queue** shows the station, its bike and dock counts, and the duration under **for (min)**. In **Data health**, check that the publication ID advances and **Data age** stays low. If the board stays on “No publication yet,” check the collector and scheduler logs above.
+On the dashboard, check the **Empty · LB-01** and **Full · LB-02** tiles. The **Action queue** shows the station, its bike and dock counts, and the duration under **For (min)**. Check that the **Data age** tile in the KPI row at the top stays low and, in **Data health**, that the publication ID advances. If the board stays on “No publication yet,” check the collector and scheduler logs above.
 
 ## Stop and start again
 
@@ -43,7 +45,7 @@ Docker keeps the data in a named volume declared as `bikeops-data` in [docker-co
 | `/app/data/raw/gbfs/` | Original Citi Bike snapshots as compressed JSON and the `_fetch_log.jsonl` fetch log. |
 | `/app/data/raw/trips/` and `/app/data/raw/weather/` | Trip ZIPs and their Parquet copies, plus weather responses, when the batch loaders run. |
 | `/app/data/warehouse.duckdb` | The local database where dbt organizes the raw data and builds the live board. |
-| `/app/data/published/` | Results for Streamlit. `current.json` points to the latest completed run, which includes `live_board.parquet` and `pipeline_health.parquet`. |
+| `/app/data/published/` | Results for Streamlit. `current.json` points to the latest completed run, which includes `live_board`, `pipeline_health`, `lost_trips_station_day`, `lost_trips_segment` and `station_interval` (`.parquet`), plus `demand_profile` once trips have loaded. |
 
 To see which run the dashboard is reading, run this while the app is up:
 

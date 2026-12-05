@@ -21,10 +21,12 @@ select
     *,
     {{ ny_to_utc('started_at_ny') }} as started_at_utc,
     {{ ny_to_utc('ended_at_ny') }}   as ended_at_utc,
-    date_diff('second', started_at_ny, ended_at_ny) / 60.0 as duration_min,
+    -- durations and checks in UTC: in NY local time a trip across a DST change is an hour off
+    date_diff('second', {{ ny_to_utc('started_at_ny') }}, {{ ny_to_utc('ended_at_ny') }}) / 60.0 as duration_min,
     case
         when started_at_ny is null or ended_at_ny is null then 'unparseable timestamp'
-        when ended_at_ny < started_at_ny                  then 'ended before started'
-        when ended_at_ny - started_at_ny > interval 24 hours then 'duration over 24 hours'
+        when {{ ny_to_utc('ended_at_ny') }} < {{ ny_to_utc('started_at_ny') }} then 'ended before started'
+        when {{ ny_to_utc('ended_at_ny') }} - {{ ny_to_utc('started_at_ny') }} > interval 24 hours
+            then 'duration over 24 hours'
     end as reject_reason
 from typed
