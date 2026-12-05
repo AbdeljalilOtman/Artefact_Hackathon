@@ -28,7 +28,7 @@ Fill in the names before the day. With a 4th person, split B: silver (B1) and go
 |---|---|---|---|---|
 | **M0 — Design frozen** | Dec 5–6 | README, [PRODUCT.md](PRODUCT.md), [ARCHITECTURE.md](ARCHITECTURE.md), [DATA_MODEL.md](DATA_MODEL.md), this plan | Every teammate has read them and can say, without notes, what one row of each P0 table is and how lost trips are computed. | docs written; **team read-through pending** |
 | **M1 — Environment on every laptop** | Dec 6–7 | Repo cloned, `uv sync`, key in `secrets/`, Docker working | `uv run python scripts/check_sources.py` prints 3 × OK on every laptop. | done on 1 laptop |
-| **M2 — Spikes (throwaway, outside the repo)** | Dec 7 | One page of measured numbers | Open questions in [ARCHITECTURE.md §13](ARCHITECTURE.md#13-open-questions-m2-spikes-before-the-day) answered. | to do |
+| **M2 — Spikes (throwaway, outside the repo)** | Dec 5 | One page of measured numbers: [ARCHITECTURE.md §13](ARCHITECTURE.md#13-m2-spike-results-dec-5) | Questions 1–3 answered; D16 changed, D2 and D11 confirmed. Question 4 (P2 only) needs live hours: on the day. | **done** (Dec 5) |
 | **M2b — Names and rehearsal** | Dec 7 | Names in section 1; everyone walks through their first 30 minutes (section 4) | Each person can start without asking anyone. | to do |
 
 ## 4. On the day
