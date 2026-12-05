@@ -2,23 +2,31 @@
 
 Status: **M0 draft**. Tables are described in [DATA_MODEL.md](DATA_MODEL.md); decisions D1–D16 are in [ARCHITECTURE.md](ARCHITECTURE.md#7-decision-log).
 
-Build order: **1 → 2 → 3 → 4**, then 5 if time is left. Mission 3 is the showpiece, because it combines all three sources.
+KPI IDs, user stories and acceptance checks are in [PRODUCT.md](PRODUCT.md); this document gives the formulas.
+
+| Priority | Missions | KPIs |
+|---|---|---|
+| **P0** — first working release | 1 Live board, 3 Lost trips, plus trust KPIs | LB-01–03, LT-01–02, DQ-01–04 |
+| **P1** — after P0 passes its checks | 2 Demand patterns, 4a Monthly usage | DP-01–03, UT-01 |
+| **P2** — if time is left | 4b Today vs usual, 5 Next-hour shortage risk | LT-04 |
+
+Mission 3 is the showpiece, because it combines all three sources.
 
 ---
 
-## Mission 1 — Live board
+## Mission 1 — Live board (P0)
 
 **Question:** which stations are empty or full right now, and for how long?
 **Decision it supports:** where to send a truck now.
 
 **Definitions**
 
-- **State now:** the state in the station's latest snapshot (D4, D5).
-- **Duration:** now − `period_start_utc` of the station's ongoing period in `fct_station_state_period`.
+- **State now:** two independent conditions from the station's latest snapshot (D4, D5). **Empty** (LB-01) = installed, renting, fresh report, `num_bikes_available = 0`. **Full** (LB-02) = installed, returning, fresh report, `num_docks_available = 0`, never `capacity − bikes`.
+- **Duration** (LB-03): now − `period_start_utc` of the ongoing rental or return period, shown separately for empty and full. The board says "observed empty since 08:02", because stations report every 2–4 minutes.
 - **"At least" durations:** if the period started before our first snapshot (`started_before_collection`), the duration is shown as "≥ X min".
 - **Stale board:** if the latest snapshot is more than 10 minutes old, the whole board shows a "collection delayed" banner instead of pretending it's live.
 
-**Output:** `mart_live_board`, with one row per NYC station:
+**Output:** `gold.live_board`, with one row per NYC station:
 
 - `state`, `minutes_in_state`
 - `bikes_available`, `ebikes_available`, `docks_available`, `capacity`
@@ -39,7 +47,7 @@ Build order: **1 → 2 → 3 → 4**, then 5 if time is left. Mission 3 is the s
 
 ---
 
-## Mission 2 — Demand patterns
+## Mission 2 — Demand patterns (P1)
 
 ### 2a. Departures by station, hour of day and day of week
 
@@ -54,7 +62,7 @@ Build order: **1 → 2 → 3 → 4**, then 5 if time is left. Mission 3 is the s
 
 **Arrivals:** computed the same way (`avg_arrivals`); mission 5 needs them.
 
-**Output:** `mart_station_demand`. **Dashboard:** a heat map, weekday × hour, for a chosen station, plus the top 20 stations by average daily departures.
+**Output:** `gold.demand_profile`. **Dashboard:** a heat map, weekday × hour, for a chosen station, plus the top 20 stations by average daily departures.
 
 **Sanity check:** the system-wide weekday curve peaks around 8 am and 5–6 pm NY time. This also tests the time-zone handling (D3).
 
@@ -65,11 +73,11 @@ Build order: **1 → 2 → 3 → 4**, then 5 if time is left. Mission 3 is the s
 - Round trips (start = end) are listed apart, because they're mostly leisure.
 - Also shows `avg_duration_min`.
 
-**Output:** `mart_top_routes`. **Dashboard:** top 20 routes, as a table and as lines on the map.
+**Output:** `gold.top_routes`. **Dashboard:** top 20 routes, as a table and as lines on the map.
 
 ### 2c. Effect of rain
 
-For each historical hour, count system trips and join `dim_weather_hour` on `start_hour_utc`.
+For each historical hour, count system trips and join `silver.weather_hour` on `start_hour_utc`.
 
 **Comparison:** compare rain buckets only within the same cell, meaning the same weekday type (weekday or weekend) and the same hour of day.
 
@@ -77,27 +85,34 @@ For each historical hour, count system trips and join `dim_weather_hour` on `sta
 
 **Why hourly:** in April, daily totals showed no effect (rainy weekdays 140k against dry 137k), because rain at 3 am doesn't stop a 6 pm commute (D10).
 
-**Output:** `mart_rain_effect`. **Dashboard:** one headline number ("rain cuts trips by X%"), plus the curve by hour of day for dry against rainy hours.
+**Output:** `gold.rain_effect`. **Dashboard:** one headline number ("rain cuts trips by X%"), plus the curve by hour of day for dry against rainy hours.
 
-**Done when:** each of 2a, 2b and 2c answers its question in a single query on a mart, and passes its sanity check.
+**Done when:** each of 2a, 2b and 2c answers its question in a single query on a gold table, and passes its sanity check.
 
 ---
 
-## Mission 3 — Lost trips today (showpiece)
+## Mission 3 — Lost trips today (P0, showpiece)
 
 **Question:** how many trips did we probably lose today because a station had no bike, and which stations cost the most?
 **Decision it supports:** which stations to prioritise in rebalancing, and at which hours.
 
-**Formula (D9):** each empty minute costs the share of an hour's demand that would have happened in that minute.
+**Formula (D9, LT-01):** each second of usable empty time costs the share of an hour's demand that would have happened in it. Intervals are split at local-hour boundaries and at New York midnight, so each piece uses its own hour's rate.
 
 ```
-lost_trips(station, today) = Σ over each empty minute m today of  rate(station, weekday(m), hour(m)) / 60
+estimated_unmet_departures(station, today)
+    = Σ over hour segments h of  rate(station, weekday(h), hour(h)) × empty_seconds(h) / 3600
 ```
+
+Example from PRODUCT.md: empty 08:50–09:10, at 12/h before 9 and 24/h after → 12 × 10/60 + 24 × 10/60 = **6**.
+
+**Label:** the dashboard may say "estimated lost trips", but it means **estimated unmet departures at monitored stations**. A rider may walk to a nearby station, so it isn't a count of riders lost to the network.
+
+**No baseline:** a station without enough history (fewer than `BASELINE_MIN_SAMPLE_HOURS`) shows "estimate unavailable" and its empty time is published as *unscored*, never as zero (DQ-04).
 
 **Inputs:**
 
-- `rate` = `avg_departures` from `mart_station_demand`, cold-month baseline (D8)
-- empty minutes = `fct_station_state_period` where `state = 'empty'`, clipped to today in NY time
+- `rate` = `avg_departures` from `gold.demand_profile`, cold-month baseline (D8)
+- empty minutes = `gold.station_interval` where `state = 'empty'`, clipped to today in NY time
 
 **Not counted:** `unknown` and `out_of_service` minutes. We don't claim losses we can't observe.
 
@@ -110,7 +125,9 @@ lost_trips(station, today) = Σ over each empty minute m today of  rate(station,
 
 Station A, empty for 40 minutes at its busiest hour, costs almost 7 times more than B, empty all night.
 
-**Output:** `mart_lost_trips_today`, one row per empty period. **Dashboard:**
+**Action queue (LT-02):** currently empty stations ranked by their expected departures per hour **now**, with duration as a tie-breaker. A station that recovered leaves the queue, even if its loss today was high.
+
+**Output:** `gold.lost_trips_station_day`, one row per station and New York date, with scored, unscored and unknown seconds. **Dashboard:**
 
 - the system total for today
 - the top 10 stations, with empty minutes and lost trips
@@ -131,11 +148,11 @@ Station A, empty for 40 minutes at its busiest hour, costs almost 7 times more t
 
 ---
 
-## Mission 4 — Usage over time
+## Mission 4 — Usage over time (4a P1, 4b P2)
 
 ### 4a. Month after month
 
-`mart_usage_monthly`, one row per month:
+`gold.usage_monthly`, one row per month:
 
 - trips and trips per day
 - e-bike share = e-bike trips ÷ trips
@@ -146,21 +163,21 @@ Station A, empty for 40 minutes at its busiest hour, costs almost 7 times more t
 
 ### 4b. Is today busier or quieter than usual?
 
-- **Today:** `est_departures` per hour, from `fct_station_flow_hourly` (live snapshot drops, D7).
+- **Today:** `est_departures` per hour, from `silver.station_flow_hour` (live snapshot drops, D7).
 - **Usual:** the sum over NYC stations of the cold-month `avg_departures` for today's weekday and hour (D8).
 - **Ratio:** `today / usual` per hour, with the weather of each hour shown alongside.
 
 **Caveat:** the live estimate undercounts (a bike leaving and another arriving within the same minute cancel out). So read the **shape and trend** of the ratio during the day rather than its absolute value, and say so.
 
-**Output:** `mart_today_vs_usual`.
+**Output:** `gold.today_vs_usual`.
 
 **Done when:** monthly trends are shown for Jan–Oct, and today's curve is drawn against the usual one.
 
 ---
 
-## Mission 5 (our own) — Where to send trucks in the next hour
+## Mission 5 (our own, P2) — Where to send trucks in the next hour
 
-**Why it matters:** missions 1 and 3 say where it went wrong. This one tells the operations team where it is **about to** go wrong, while there's still time to send a truck.
+**Why it matters:** it extends the LT-02 action queue (P0) from stations that are empty now to stations about to be. Missions 1 and 3 say where it went wrong. This one tells the operations team where it is **about to** go wrong, while there's still time to send a truck.
 
 **Formulas:** for each station now,
 
