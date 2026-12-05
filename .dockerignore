@@ -1,0 +1,12 @@
+# Never bake secrets, local env or data into the image
+secrets/
+.env
+data/
+.git/
+.venv/
+**/__pycache__/
+.pytest_cache/
+.ruff_cache/
+dbt/target/
+dbt/logs/
+docs/

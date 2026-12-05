@@ -2,6 +2,8 @@
 
 **Owner:** A — Ingestion (publication step with B) · **Milestones:** M4, M9
 
+Entry point: `python -m scheduler` (Compose service `scheduler`, the only one with the GCS key).
+
 One Python loop, one run at a time (lock file):
 
 1. every 60 s: load new GBFS files, `dbt build` the live models, publish;

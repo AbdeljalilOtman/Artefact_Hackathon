@@ -27,7 +27,7 @@ Fill in the names before the day. With a 4th person, split B: silver (B1) and go
 | ID | When | Output | Done when | Status |
 |---|---|---|---|---|
 | **M0 — Design frozen** | Dec 5–6 | README, [PRODUCT.md](PRODUCT.md), [ARCHITECTURE.md](ARCHITECTURE.md), [DATA_MODEL.md](DATA_MODEL.md), this plan | Every teammate has read them and can say, without notes, what one row of each P0 table is and how lost trips are computed. | docs written; **team read-through pending** |
-| **M1 — Environment on every laptop** | Dec 6–7 | Repo cloned, `uv sync`, key in `secrets/`, Docker working | `uv run python scripts/check_sources.py` prints 3 × OK on every laptop. | done on 1 laptop |
+| **M1 — Stack and environment** | Dec 5 | Stack pinned and installed (D21): installable Python project with one package per component, shared settings, dbt project with medallion folders, Dockerfile, `docker-compose.yml` (collector, scheduler, dashboard), smoke tests | `uv run pytest` passes; `dbt debug` passes locally and in the container; `docker compose build` succeeds; the source check prints 3 × OK **from the scheduler container**; the dashboard placeholder answers on port 8501. | **done** (Dec 5) |
 | **M2 — Spikes (throwaway, outside the repo)** | Dec 5 | One page of measured numbers: [ARCHITECTURE.md §13](ARCHITECTURE.md#13-m2-spike-results-dec-5) | Questions 1–3 answered; D16 changed, D2 and D11 confirmed. Question 4 (P2 only) needs live hours: on the day. | **done** (Dec 5) |
 | **M2b — Names and rehearsal** | Dec 7 | Names in section 1; everyone walks through their first 30 minutes (section 4) | Each person can start without asking anyone. | to do |
 
@@ -41,7 +41,7 @@ Fill in the names before the day. With a 4th person, split B: silver (B1) and go
 | **T+0:30** | Trip and weather loaders (**M4**) | `stg_` views, `dim_station`, `station_id_map` (**M5**) | KPI row, map, action queue on sample data (**M8**) |
 | **T+1:30** | Scheduler + publication (I4) | `trip`, `station_snapshot`, `station_hour`, `weather_hour` (**M5**) | Turn PRODUCT.md §12 acceptance checks into test cases with B |
 | **T+2:30** | `gold.pipeline_health` (DQ, freshness) (**M6**) | `station_interval`, `live_board` (**M6**) | Data-health panel; selected-station view |
-| **T+3:15** | Docker Compose with all services | `demand_profile`, `lost_trips_station_day`, action queue (**M7**) | Switch the dashboard to the real publication |
+| **T+3:15** | All services running together in Docker Compose (set up in M1) | `demand_profile`, `lost_trips_station_day`, action queue (**M7**) | Switch the dashboard to the real publication |
 | **T+4:00** | P1 tables if P0 passed (**M7b**) | Fix failing checks; help with P1 | Slides and demo script (**M10**) |
 | **T+4:45** | Clean-clone test on C's laptop (**M9**) | Clean-clone test | Clean-clone test, backup screenshots |
 | **T+5:15** | **Code freeze** — rehearsal | Rehearsal | Rehearsal |

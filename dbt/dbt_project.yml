@@ -1,0 +1,44 @@
+# BikeOps dbt project. Layers and tables: docs/DATA_MODEL.md. Run from the repo root:
+#   uv run dbt build        (DBT_PROJECT_DIR and DBT_PROFILES_DIR point here, see .env.example)
+name: bikeops
+version: "1.0.0"
+config-version: 2
+profile: bikeops
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+target-path: "target"
+clean-targets: ["target", "dbt_packages"]
+
+flags:
+  send_anonymous_usage_stats: false
+
+models:
+  bikeops:
+    bronze:
+      +schema: bronze
+      +materialized: view
+    silver:
+      +schema: silver
+      staging:
+        +materialized: view
+      core:
+        +materialized: table
+    gold:
+      +schema: gold
+      +materialized: table
+
+# Business thresholds — values and reasons in docs/PRODUCT.md §10. Copied into every run_metadata.json.
+vars:
+  business_timezone: "America/New_York"
+  max_station_report_age_seconds: 300
+  max_feed_age_seconds: 300
+  max_collection_age_seconds: 120
+  max_hold_seconds: 120
+  min_valid_last_reported: "2020-01-01"
+  baseline_months: [1, 2, 3, 10]
+  baseline_min_sample_hours: 4
+  weather_min_sample_hours: 8
+  wet_hour_threshold_mm: 0.1
+  link_max_distance_m: 150
