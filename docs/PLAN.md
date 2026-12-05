@@ -31,6 +31,20 @@ Fill in the names before the day. With a 4th person, split B: silver (B1) and go
 | **M2 — Spikes (throwaway, outside the repo)** | Dec 5 | One page of measured numbers: [ARCHITECTURE.md §13](ARCHITECTURE.md#13-m2-spike-results-dec-5) | Questions 1–3 answered; D16 changed, D2 and D11 confirmed. Question 4 (P2 only) needs live hours: on the day. | **done** (Dec 5) |
 | **M2b — Names and rehearsal** | Dec 7 | Names in section 1; everyone walks through their first 30 minutes (section 4) | Each person can start without asking anyone. | to do |
 
+### 3.1 MVP built ahead (Dec 5)
+
+To de-risk the day, a minimal version of the critical path was built and verified on Dec 5 (still subject to ground rule 1).
+
+| Milestone | State | What exists | Verified by |
+|---|---|---|---|
+| **M3 — Live collection** | **done** | `collector/` lands I1 files and the fetch log | `tests/test_collector.py`; in Docker, restarts by itself after a crash |
+| **M4 — Batch loads** | **done** | `loaders/` service lands the zips (by generation, crc32c), all-text Parquet and weather responses (D22) | `tests/test_loaders.py`; 4 default months: 11.07M rows, CSV = Parquet |
+| **M5 — Silver** | partial | `dim_station`, `station_snapshot`, `weather_hour`, `stg_trips`, `stg_weather_hourly` | dbt tests. Still to do: `station_id_map`, `trip`, `station_hour`, DQ-03 |
+| **M6 — P0 Mission 1 + trust** | **done for Mission 1** | `station_interval`, `live_board`, `pipeline_health` (DQ-01, freshness), published via I4 | `tests/test_pipeline.py` (end to end) and dbt tests; the LB checks of §12 pass |
+| **M7 — P0 Mission 3** | to do | `live_board` already has the LT columns, null until `demand_profile` exists | — |
+| **M8 — Dashboard** | Mission 1 done | KPI row, map (WebGL and fallback), action queue, other labels, data-health panel | Seen in the browser on live data |
+| **M9 — Runs anywhere** | ready to test | `docker compose up --build` starts the four services | Clean-clone test still to do |
+
 ## 4. On the day
 
 ### 4.1 Timeline by role (T = start of the build)
@@ -52,8 +66,8 @@ Fill in the names before the day. With a 4th person, split B: silver (B1) and go
 
 | ID | Owner | Output | Done when |
 |---|---|---|---|
-| **M3 — Live collection** | A | Collector in Docker writing [I1](ARCHITECTURE.md#i1--collector--bronze-gbfs-files) files and the fetch log | 10 consecutive snapshots on disk; after `docker kill` it restarts on its own; no gap over 2 minutes. |
-| **M4 — Batch loads** | A | Trip loader ([I2](ARCHITECTURE.md#i2--trip-loader--bronze-trip-files)) and weather loader ([I3](ARCHITECTURE.md#i3--weather-loader--bronze-weather-files)) | Running each twice gives identical files and row counts. |
+| **M3 — Live collection** | A | Collector in Docker writing [I1](ARCHITECTURE.md#i1--collector--bronze-gbfs-files) files and the fetch log | 10 consecutive snapshots on disk; after a crash (simulate one with `docker compose exec collector kill -INT 1`; `docker kill` counts as a manual stop and is never restarted) it restarts on its own; no gap over 2 minutes. |
+| **M4 — Batch loads** | A | Trip loader ([I2](ARCHITECTURE.md#i2--trip-loader--bronze-trip-files)) and weather loader ([I3](ARCHITECTURE.md#i3--weather-loader--bronze-weather-files)), run by the `loaders` service before and apart from the scheduler (D22) | The original zips and every weather response are on disk as received, and their checksums match the manifests; each Parquet month has as many rows as its CSVs; running each loader twice adds no files for trips and no duplicate rows. |
 | **M5 — Silver** | B | dbt bronze sources and silver tables with tests | `dbt build` passes; at least 97% of trips link to a station (DQ-03). |
 | **M6 — P0: Mission 1 + trust** | B (live board), A (health) | `gold.live_board`, `gold.pipeline_health`, published via [I4](ARCHITECTURE.md#i4--gold--dashboard-publication) | LB and DQ acceptance checks pass: a closed or stale station is never "empty"; stopping the collector lowers freshness coverage; a station empty at the first poll says "start unknown". |
 | **M7 — P0: Mission 3** | B | `gold.demand_profile`, `gold.lost_trips_station_day`, action queue | LT acceptance checks pass: 10 empty minutes at 12/h = 2; an interval crossing an hour uses both rates; reloading changes nothing; a station with no baseline shows "estimate unavailable". |

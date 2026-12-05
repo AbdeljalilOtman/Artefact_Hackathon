@@ -1,6 +1,6 @@
 # Data model
 
-**Status: v1, frozen for implementation (Dec 5).** Owner: B — Modeling. Decisions D1–D20 are in [ARCHITECTURE.md §12](ARCHITECTURE.md#12-decision-log); KPI IDs (LB-, LT-, DQ-, DP-, UT-) and their formulas are in [PRODUCT.md](PRODUCT.md).
+**Status: v1, frozen for implementation (Dec 5).** Owner: B — Modeling. Decisions D1–D23 are in [ARCHITECTURE.md §12](ARCHITECTURE.md#12-decision-log); KPI IDs (LB-, LT-, DQ-, DP-, UT-) and their formulas are in [PRODUCT.md](PRODUCT.md).
 
 **Layers (medallion).** Each layer is a DuckDB schema; table names match [PRODUCT.md](PRODUCT.md).
 
@@ -59,19 +59,25 @@ flowchart LR
   f3 --> m6[gold.usage_monthly]
   f4 --> m7[gold.today_vs_usual]
   m2 --> m7
+  l1[bronze.fetch_log] --> ph[gold.pipeline_health]
+  l2[bronze.trip_load_log] --> ph
+  l3[bronze.weather_fetch_log] --> ph
+  f1 --> ph
 ```
 
 ## 4. Bronze — as received
 
-Loaded incrementally: a file already loaded (by `_source_file`) is never loaded again.
+Bronze tables are read from the raw files of all three sources, which are kept as received ([ARCHITECTURE.md §6.1](ARCHITECTURE.md#61-raw-data-retention--all-three-sources)). `bronze.gbfs_station_status` is an incremental table: a file already loaded (by `_source_file`) is never loaded again, and after the first build only the last two `dt=` partitions are scanned. The other bronze tables are views over their files. Trip and weather models are enabled once their files have landed (D23).
 
 | Table | One row = | Key | Source |
 |---|---|---|---|
 | `bronze.gbfs_station_status` | one station inside one `station_status` file | `_source_file`, `station_id` | `data/raw/gbfs/station_status/` |
 | `bronze.gbfs_station_information` | one station inside one `station_information` file | `_source_file`, `station_id` | `data/raw/gbfs/station_information/` |
 | `bronze.gbfs_system_regions` | one region inside one `system_regions` file | `_source_file`, `region_id` | `data/raw/gbfs/system_regions/` |
-| `bronze.trips` | one line of a monthly CSV, all columns as text | `_source_file`, `ride_id` | `data/raw/trips/parquet/` |
-| `bronze.weather_hourly` | one hour inside one API response | `_source_file`, `time` | `data/raw/weather/` |
+| `bronze.trips` | one line of a monthly CSV, all columns as text | `_source_file`, `ride_id` | `data/raw/trips/parquet/` (lossless copy of the zip in `trips/zip/`) |
+| `bronze.trip_load_log` | one month and GCS generation loaded: checksums, CSV and Parquet row counts | `month`, `generation` | `data/raw/trips/_manifest.jsonl` |
+| `bronze.weather_hourly` | one hour inside one API response (every response kept, provisional ones included) | `_source_file`, `time` | `data/raw/weather/` |
+| `bronze.weather_fetch_log` | one request to Open-Meteo, errors included | `fetched_at_utc`, `api` | `data/raw/weather/_manifest.jsonl` |
 | `bronze.fetch_log` | one fetch attempt by the collector | `fetched_at`, `feed` | `data/raw/gbfs/_fetch_log.jsonl` |
 
 ## 5. Silver staging — typed and renamed, no business logic (views)
@@ -140,7 +146,7 @@ April 2026 had 766 trips over 24 hours and 0 duplicates.
 | `return_state` | `UNKNOWN`, `INACTIVE`, `RETURNS_DISABLED`, `FULL` or `AVAILABLE` |
 | `is_report_fresh` | `last_reported` within 300 s of the snapshot and not before 2020 (D5, D18) |
 
-Volume: about 2,400 NYC stations × 1,440 snapshots a day ≈ 3.5M rows a day.
+Volume: about 2,400 NYC stations × 1,440 snapshots a day ≈ 3.5M rows a day. Rebuilt every cycle from the live window: the `live_window_hours` (24) before the calculation time.
 
 ### `silver.station_flow_hour` — one station during one hour (live data only)
 | Column | Meaning |

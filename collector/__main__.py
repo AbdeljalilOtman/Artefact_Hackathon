@@ -1,5 +1,11 @@
-"""Entry point: `python -m collector`. Placeholder until milestone M3 (see collector/README.md)."""
+"""Entry point: `python -m collector` — always-on GBFS poller (milestone M3, interface I1)."""
 
-import sys
+import logging
 
-sys.exit("collector: not implemented yet (milestone M3, docs/PLAN.md)")
+from collector.gbfs import Collector
+from common.settings import load_settings
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)
+settings = load_settings()
+Collector(index_url=settings.gbfs_index_url, gbfs_dir=settings.raw_dir / "gbfs").run_forever()

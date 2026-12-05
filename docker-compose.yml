@@ -16,14 +16,23 @@ services:
     volumes:
       - bikeops-data:/app/data
 
-  scheduler:
+  # Batch ingestion: lands GCS trip zips and Open-Meteo responses in data/raw (bronze), as received.
+  # The only service with the GCS key. Without a key it still lands the weather.
+  loaders:
     <<: *service
-    command: ["python", "-m", "scheduler"]
+    command: ["python", "-m", "loaders"]
     environment:
       GOOGLE_APPLICATION_CREDENTIALS: /app/secrets/gcs-key.json
     volumes:
       - bikeops-data:/app/data
       - ./secrets:/app/secrets:ro
+
+  # Transform only: reads data/raw, runs dbt build (bronze -> silver -> gold), publishes gold. Calls no source.
+  scheduler:
+    <<: *service
+    command: ["python", "-m", "scheduler"]
+    volumes:
+      - bikeops-data:/app/data
 
   dashboard:
     <<: *service

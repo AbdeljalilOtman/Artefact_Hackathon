@@ -4,7 +4,7 @@
 
 A small data platform for the Artefact Data Engineering hackathon (Dec 8, 2026, 6 hours). It collects Citi Bike's live station feed all day, joins it with the trip history and the weather, and shows the operations team which stations are empty or full right now and how many trips that probably cost today.
 
-**Status:** design v1 frozen (Dec 5). Implementation starts on the day; the commands under [Run](#run) are filled in as components land.
+**Status (Dec 5):** MVP running end to end — all three sources land in `data/raw` as received, dbt builds bronze → silver → gold, and the dashboard shows **Mission 1 (live board)**. Next: Mission 3, lost trips (M7). Progress by milestone: [PLAN.md §3.1](docs/PLAN.md#31-mvp-built-ahead-dec-5).
 
 ## Start here
 
@@ -32,11 +32,11 @@ Each component folder (`collector/`, `loaders/`, `scheduler/`, `dbt/`, `dashboar
 
 ```mermaid
 flowchart LR
-  GBFS[GBFS live feed] --> COL[collector] --> RAW[(bronze files)]
-  GCS[GCS trip zips] --> SCH[scheduler]
-  OM[Open-Meteo] --> SCH
-  SCH --> RAW
-  RAW --> SCH --> WH[(DuckDB<br/>bronze → silver → gold)]
+  GBFS[GBFS live feed] --> COL[collector] --> RAW[(data/raw<br/>bronze files as received)]
+  GCS[GCS trip zips] --> LOAD[loaders]
+  OM[Open-Meteo] --> LOAD
+  LOAD --> RAW
+  RAW --> SCH[scheduler<br/>dbt build] --> WH[(DuckDB<br/>bronze → silver → gold)]
   SCH --> PUB[(published gold<br/>Parquet)] --> DASH[Streamlit]
 ```
 
@@ -55,8 +55,8 @@ Details and the reasons behind each choice: [ARCHITECTURE.md](docs/ARCHITECTURE.
 | Folder | Content | Owner |
 |---|---|---|
 | `collector/` | GBFS poller (always-on service) | A — Ingestion |
-| `loaders/` | Trip and weather loaders | A — Ingestion |
-| `scheduler/` | Loop: loaders → dbt → publish | A — Ingestion |
+| `loaders/` | Trip and weather loaders (batch ingestion service) | A — Ingestion |
+| `scheduler/` | Loop: dbt build → publish (calls no source) | A — Ingestion |
 | `dbt/` | bronze → silver → gold models and tests | B — Modeling |
 | `dashboard/` | Streamlit app | C — Product |
 | `common/` | Shared settings read from `.env` | all |
@@ -74,7 +74,7 @@ uv sync
 cp .env.example .env
 mkdir -p secrets && cp /path/to/gcs-key.json secrets/gcs-key.json
 uv run python scripts/check_sources.py      # OK for the GCS bucket, the GBFS feed and the weather API
-uv run pytest                                # smoke tests
+uv run pytest                                # unit tests + end-to-end acceptance checks (about 10 s)
 uv run --env-file .env dbt debug             # dbt connects to data/warehouse.duckdb
 ```
 
@@ -82,7 +82,7 @@ The same checks inside Docker:
 
 ```bash
 docker compose build
-docker compose run --rm --no-deps scheduler python scripts/check_sources.py
+docker compose run --rm --no-deps loaders python scripts/check_sources.py
 ```
 
 The service-account key lives in `secrets/`, which git ignores. **Never commit it**, and never paste it in a chat or an issue.
@@ -93,12 +93,19 @@ The service-account key lives in `secrets/`, which git ignores. **Never commit i
 docker compose up --build
 ```
 
-Then open the dashboard at `http://localhost:8501`. Data is kept in the Docker volume `bikeops-data`; `docker compose down -v` deletes it.
+Then open the dashboard at `http://localhost:8501`. The first publication appears about 1 minute after start-up; the trip history (1.5 GB) lands about 3 minutes later. Data is kept in the Docker volume `bikeops-data`; `docker compose down -v` deletes it.
 
-*Status:* the stack is in place (M1) and the dashboard shows a placeholder. The collector and scheduler exit with "not implemented yet" until milestones M3 and M4; this section gets its final, tested commands in M9.
+| Service | Does | Watch it |
+|---|---|---|
+| `collector` | Lands every GBFS snapshot in `data/raw/gbfs` (60 s) | `docker compose logs -f collector` |
+| `loaders` | Lands trip zips (GCS) and weather (Open-Meteo) in `data/raw` | `docker compose logs -f loaders` |
+| `scheduler` | `dbt build` over `data/raw`, then publishes gold (60 s) | `docker compose logs -f scheduler` |
+| `dashboard` | Mission 1 live board on the latest publication | `http://localhost:8501` |
+
+Without Docker, run each service in its own terminal with `uv run --env-file .env python -m collector` (or `loaders`, `scheduler`), then `uv run streamlit run dashboard/app.py`.
 
 ## Working rules
 
 - One branch per milestone or task, merged into `main` through a pull request; keep PRs small.
 - A change to a contract (interfaces I1–I4, table names, KPI formulas) updates the matching doc in the same PR.
-- Nothing reads raw sources except the loaders; the dashboard reads published gold tables only.
+- Only the collector and the loaders call the sources; the scheduler reads `data/raw` only; the dashboard reads published gold tables only.
