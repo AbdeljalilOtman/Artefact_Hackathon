@@ -20,14 +20,15 @@ Each milestone below has **one clear output** and a **done-when check** that any
 1. **Confirm with the organizers** whether code written before December 8 is allowed. The brief says the team builds the platform "in 6 hours". Until they confirm, preparation means design, docs, environment and throwaway spikes outside the repo.
 2. **The collector starts first, whatever else is late.** Live data lost in the morning can't be recovered.
 3. **Code freeze at T+5:15.** The last 45 minutes are for the fresh-clone test and the presentation.
-4. **Nothing reads raw sources except the loaders.** The dashboard reads marts only.
+4. **Nothing reads raw sources except the loaders.** The dashboard reads published gold tables only.
 5. **The key never enters git.** It stays in `secrets/`, which is ignored.
 
 ## 3. Design documents (M0)
 
 | Document | Contents |
 |---|---|
-| [ARCHITECTURE.md](ARCHITECTURE.md) | Components, cadence, storage layout, **decision log D1–D16**, open questions for M2 |
+| [PRODUCT.md](PRODUCT.md) | **Product contract:** product question, KPIs (LB, LT, DQ, DP, UT) with user stories, P0/P1/P2 scope, dashboard layout, acceptance checks |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Components, cadence, storage layout, **decision log D1–D18**, open questions for M2 |
 | [DATA_MODEL.md](DATA_MODEL.md) | How the three sources connect, lineage, every table with its grain and keys |
 | [MISSIONS.md](MISSIONS.md) | Exact formula, output, sanity check and caveats for missions 1–4, plus our own mission 5 |
 
@@ -37,7 +38,7 @@ Each milestone below has **one clear output** and a **done-when check** that any
 
 | ID | When | Output | Done when |
 |---|---|---|---|
-| **M0 — Design frozen** | Dec 5–6 | `docs/ARCHITECTURE.md` (diagram + decision log D1–D16), `docs/DATA_MODEL.md` (every table, grain, source, keys), `docs/MISSIONS.md` (each metric's exact formula and its caveats) | Every teammate can say, without notes, what one row of each core table is and how lost trips are computed. |
+| **M0 — Design frozen** | Dec 5–6 | `docs/PRODUCT.md` (KPIs, scope, acceptance checks), `docs/ARCHITECTURE.md` (diagram + decision log D1–D18), `docs/DATA_MODEL.md` (every table, grain, source, keys), `docs/MISSIONS.md` (each metric's exact formula and its caveats) | Every teammate can say, without notes, what one row of each silver and gold table is and how lost trips are computed. |
 | **M1 — Environment on every laptop** | Dec 6–7 | Each teammate has the repo, `uv sync`, the key in `secrets/`, and Docker working | `uv run python ingestion/check_sources.py` shows 3 × OK on every laptop. |
 | **M2 — Spikes (throwaway, outside the repo)** | Dec 7 | One page of measured numbers: time and size to convert the largest month (Jun, 1 GB zip) to Parquet; snapshot size per minute; RAM peak | Open questions 1–5 in ARCHITECTURE.md answered with numbers; decisions D5, D7, D11 and D16 confirmed or changed. |
 | **M2b — Roles and rehearsal** | Dec 7 | Named owner per day-of milestone, plus a written 6-hour timeline | Everyone knows their first 30 minutes on the day by heart. |
@@ -48,14 +49,15 @@ Each milestone below has **one clear output** and a **done-when check** that any
 |---|---|---|---|---|
 | **M3 — Live collection running** | T+0:00 → 0:30 | Ingestion | Collector in Docker, raw GBFS files every minute, fetch log (time, feed, status, delay) | 10 consecutive snapshots on disk; `docker kill` on it → it restarts on its own; no gap over 2 minutes. |
 | **M4 — Batch loads** | T+0:15 → 1:30 | Ingestion | Trip loader (all 10 months, or 3 first and the rest in the background) and weather loader (hourly, Jan 1 → today + forecast) | Running each loader twice gives identical row counts. |
-| **M5 — Core model** | T+1:00 → 2:30 | Modeling | dbt staging + core tables with tests (unique, not null, accepted values, relationships) | `dbt build` passes; link rate trips → stations ≥ 97% is shown as a test result. |
-| **M6 — Missions 1 & 2** | T+2:00 → 3:30 | Analytics | `mart_live_board`, `mart_station_demand`, `mart_top_routes`, `mart_rain_effect` | Each mart answers its question in one query, and the answer passes a sanity check (busiest stations are Midtown and transit hubs, and so on). |
-| **M7 — Mission 3 (showpiece), then 4** | T+3:00 → 4:15 | Analytics | `mart_lost_trips_today`, then `mart_usage_monthly` | One number for "lost trips today", the top 10 stations, and the formula shown next to it. |
-| **M8 — Dashboard** | T+3:30 → 4:45 | Dashboard | Streamlit: one page per mission + a data-freshness panel (age of each source) | Runs against live data while the collector is running; reads marts only. |
+| **M5 — Silver model** | T+1:00 → 2:30 | Modeling | dbt bronze sources + silver tables with tests (unique, not null, accepted values, relationships) | `dbt build` passes; link rate trips → stations ≥ 97% is shown as a test result. |
+| **M6 — P0: Mission 1 + trust KPIs** | T+2:00 → 3:15 | Analytics | `gold.live_board` (LB-01–03), `gold.pipeline_health` (DQ-01–04) | PRODUCT.md acceptance checks for LB and DQ pass as tests: a closed or stale station is never "empty"; stopping the collector lowers freshness coverage; a station already empty at the first poll is labelled "start unknown". |
+| **M7 — P0: Mission 3 (showpiece)** | T+2:45 → 4:00 | Analytics | `gold.demand_profile` (baseline), `gold.lost_trips_station_day` (LT-01), action queue (LT-02) | LT acceptance checks pass as tests: 10 empty minutes at 12/h = 2; an interval crossing an hour uses both rates; reloading the same inputs changes nothing; a station with no baseline shows "estimate unavailable". |
+| **M7b — P1: Missions 2 and 4a** | T+4:00 → 4:45 | Analytics | `gold.top_routes`, `gold.rain_effect` (hourly), `gold.usage_monthly`; the baseline doubles as the Mission 2 heat map | Only started once M6 and M7 pass. Each gold table answers its question in one query and passes its sanity check. |
+| **M8 — Dashboard** | T+3:30 → 4:45 | Dashboard | Streamlit: one page per mission + a data-freshness panel (age of each source) | Runs against live data while the collector is running; reads published gold tables only. |
 | **M9 — Runs anywhere** | T+4:45 → 5:15 | Ingestion | README quickstart; `docker compose up` brings up everything | A teammate who didn't build it clones the repo on their laptop and sees the dashboard. |
 | **M10 — Presentation** | T+5:15 → 6:00 | Everyone | 6–8 slides: architecture, data model, demo script, trade-offs | One timed rehearsal at 12 minutes or less. |
 
-The milestones overlap on purpose so that 3–4 people work in parallel. The critical path is **M3 → M5 → M6 → M8 → M9**.
+The milestones overlap on purpose so that 3–4 people work in parallel. The critical path is **M3 → M5 → M6 → M7 → M8 → M9**: the P0 release (Missions 1 and 3 with trust KPIs). M7b and the stretch goals only add to it.
 
 ### Stretch goals (only after M9 passes)
 
@@ -69,7 +71,7 @@ The milestones overlap on purpose so that 3–4 people work in parallel. The cri
 |---|---|---|
 | Ingestion & ops | collector, loaders, Docker, README | M3, M4, M9 |
 | Modeling | dbt project, station link, tests | M5 |
-| Analytics | metric definitions, marts | M6, M7 |
+| Analytics | metric definitions, gold tables | M6, M7 |
 | Dashboard & story | Streamlit, slides, demo script | M8, M10 |
 
 With 3 people, merge Analytics with Dashboard.
