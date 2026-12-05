@@ -71,7 +71,7 @@ dbt/               dbt project (DuckDB)                          owner: B — Mo
   models/gold/             business tables + published tables
 dashboard/         Streamlit app                                 owner: C — Product
 common/            shared settings (common/settings.py reads .env)    all
-scripts/           one-off helpers (check_sources.py, sample data)
+scripts/           helpers (check_sources.py, status.py for `make status`, sample data)
 tests/             pytest for Python code; dbt tests live in dbt/
 docs/              this documentation
 data/              git-ignored: raw files, warehouse, publications

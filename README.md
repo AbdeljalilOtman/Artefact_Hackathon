@@ -62,7 +62,7 @@ Details and the reasons behind each choice: [ARCHITECTURE.md](docs/ARCHITECTURE.
 | `dbt/` | bronze → silver → gold models and tests | B — Modeling |
 | `dashboard/` | Streamlit app | C — Product |
 | `common/` | Shared settings read from `.env` | all |
-| `scripts/` | Helpers (`check_sources.py`, sample data) | all |
+| `scripts/` | Helpers (`check_sources.py`, `status.py` for `make status`, sample data) | all |
 | `tests/` | pytest | all |
 | `docs/` | Plan, product contract, architecture, data model | all |
 | `data/`, `secrets/` | Git-ignored: raw files, warehouse, publications; the GCS key | — |
@@ -92,10 +92,21 @@ The service-account key lives in `secrets/`, which git ignores. **Never commit i
 ## Run
 
 ```bash
-docker compose up --build
+make up
 ```
 
-Then open the dashboard at `http://localhost:8501`. The first publication appears about 1 minute after start-up; the trip history (1.5 GB) lands about 3 minutes later. Data is kept in the Docker volume `bikeops-data`; `docker compose down -v` deletes it.
+Then open the dashboard at `http://localhost:8501`. The first publication appears about 1 minute after start-up; the trip history (1.5 GB) lands about 3 minutes later. `make up` creates `.env` from `.env.example` when it is missing, and says so when `secrets/gcs-key.json` is absent (the live board and weather still work; the trip history is skipped).
+
+| Command | Does |
+|---|---|
+| `make up` | Build and start the four services, then print the dashboard URL |
+| `make status` | Services, latest publication, data age, data-health measures; exits 1 when nothing is published or the data is stale |
+| `make logs` | Follow the logs (one service: `make logs s=scheduler`) |
+| `make test` | Lint, then pytest: the same commands as CI |
+| `make down` | Stop the services, keep the data |
+| `make reset` | Delete all data (the `bikeops-data` volume, trips included) after confirmation |
+
+`make` alone lists them. Each is a one-line wrapper: without `make` (Windows), run `docker compose up --build -d`, `docker compose logs -f`, `docker compose down` (`-v` to delete the data), and `docker compose exec dashboard python -m scripts.status`.
 
 | Service | Does | Watch it |
 |---|---|---|
@@ -109,6 +120,6 @@ Without Docker, run each service in its own terminal with `uv run --env-file .en
 ## Working rules
 
 - One branch per milestone or task, merged into `main` through a pull request; keep PRs small.
-- **CI must be green before merging** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): ruff, pytest with the dbt checks, a gitleaks secret scan of the whole history, and a Docker build with a smoke test. Run the same checks locally with `uv run ruff check . && uv run ruff format --check . && uv run pytest`.
+- **CI must be green before merging** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): ruff, pytest with the dbt checks, a gitleaks secret scan of the whole history, and a Docker build with a smoke test. Run the same checks locally with `make test`.
 - A change to a contract (interfaces I1–I4, table names, KPI formulas) updates the matching doc in the same PR.
 - Only the collector and the loaders call the sources; the scheduler reads `data/raw` only; the dashboard reads published gold tables only.

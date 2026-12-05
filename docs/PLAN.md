@@ -43,7 +43,7 @@ To de-risk the day, a minimal version of the critical path was built and verifie
 | **M6 — P0 Mission 1 + trust** | **done for Mission 1** | `station_interval`, `live_board`, `pipeline_health` (DQ-01, freshness), published via I4 | `tests/test_pipeline.py` (end to end) and dbt tests; the LB checks of §12 pass |
 | **M7 — P0 Mission 3** | **done** | `demand_profile` (cold months), `lost_trips_segment`, `lost_trips_station_day`, LT-02 on `live_board`, DQ-02/03/04 and LT-01 in `pipeline_health`; history rebuilt only after a trip load (D24) | dbt unit tests for the LT examples (12/h × 10 min = 2; 08:50–09:10 at 12 then 24/h = 6); `tests/test_pipeline.py` (baseline used, "estimate unavailable" without one); weekday demand peaks at 8 am |
 | **M8 — Dashboard** | **P0 done** | KPI row (incl. LT-01, LT-02), map (WebGL and fallback), action queue ranked by LT-02, lost trips by station, selected station (timeline + hour-by-hour calculation), data-health panel | Seen in the browser on live data |
-| **M9 — Runs anywhere** | ready to test | `docker compose up --build` starts the four services | Clean-clone test still to do |
+| **M9 — Runs anywhere** | ready to test | `make up` starts the four services (`docker compose up --build` underneath); `make status` reports whether the data is fresh | Clean-clone test still to do |
 
 ## 4. On the day
 
@@ -73,7 +73,7 @@ To de-risk the day, a minimal version of the critical path was built and verifie
 | **M7 — P0: Mission 3** | B | `gold.demand_profile`, `gold.lost_trips_station_day`, action queue | LT acceptance checks pass: 10 empty minutes at 12/h = 2; an interval crossing an hour uses both rates; reloading changes nothing; a station with no baseline shows "estimate unavailable". |
 | **M7b — P1** | whoever is free first | `gold.top_routes`, `gold.rain_effect`, `gold.usage_monthly`; heat map from `demand_profile` | Started only after M6 and M7 pass; each passes its sanity check ([PRODUCT.md §14](PRODUCT.md#14-p1-and-p2-definitions-sanity-checks-and-talking-points)). |
 | **M8 — Dashboard** | C | Streamlit per [PRODUCT.md §4](PRODUCT.md#4-dashboard-composition-and-actions) | Runs on live data with the collector running; reads published gold only; stopping the collector visibly degrades freshness. |
-| **M9 — Runs anywhere** | A | README run section; `docker compose up` starts everything | Someone who didn't build it clones the repo on their own laptop and sees the dashboard. |
+| **M9 — Runs anywhere** | A | README run section; `make up` starts everything | Someone who didn't build it clones the repo on their own laptop, runs `make up`, then `make status` reports fresh data and the dashboard shows it. |
 | **M10 — Presentation** | C, everyone | 6–8 slides, demo script, backup screenshots | One timed rehearsal of 12 minutes or less. |
 
 **Critical path:** M3 → M5 → M6 → M7 → M8 → M9, which is the P0 release.
