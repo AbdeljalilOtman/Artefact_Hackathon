@@ -6,3 +6,7 @@ bikeops:
       type: duckdb
       path: "{{ env_var('DATA_DIR', 'data') }}/warehouse.duckdb"
       threads: 4
+      # Cap DuckDB so a history rebuild (11M trips) never starves the laptop; it spills to <warehouse>.tmp/ instead.
+      settings:
+        memory_limit: "{{ env_var('DUCKDB_MEMORY_LIMIT', '3GB') }}"
+        preserve_insertion_order: false

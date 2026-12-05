@@ -9,3 +9,7 @@ having count(*) > 1
 {% test non_negative(model, column_name) %}
 select * from {{ model }} where {{ column_name }} < 0
 {% endtest %}
+
+{% test at_most(model, column_name, value) %}
+select * from {{ model }} where {{ column_name }} > {{ value }}
+{% endtest %}

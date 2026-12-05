@@ -24,3 +24,32 @@ models:
     columns:
       - name: measure_id
         data_tests: [unique, not_null]
+  - name: demand_profile
+    config:
+      enabled: "{{ var('has_trips', false) }}"
+    description: One station x NY weekday x local hour, usual departures per hour (D8).
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [station_id, day_of_week_ny, hour_of_day_ny]
+    columns:
+      - name: avg_departures_per_hour
+        data_tests: [non_negative]
+  - name: lost_trips_segment
+    description: One hour-cut piece of an empty rental period today, with its rate and estimate (D9).
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [station_id, piece_start_utc]
+    columns:
+      - name: empty_seconds
+        data_tests: [non_negative]
+  - name: lost_trips_station_day
+    description: One NYC station on today's NY date (LT-01).
+    columns:
+      - name: station_id
+        data_tests: [unique, not_null]
+      - name: estimated_unmet_departures
+        data_tests: [non_negative]
+      - name: unknown_seconds
+        data_tests: [non_negative]
