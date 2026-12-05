@@ -2,7 +2,7 @@
 
 > **Product question:** With limited trucks and staff, which station problems should Citi Bike address first to help the most riders?
 
-This README is the team's product and data implementation contract. It defines the KPIs, user stories, ingestion handoff, integration rules, and dashboard outputs to build. The application is not implemented in this workspace yet; the architecture and acceptance criteria below describe the intended implementation.
+**Status: v1, frozen for implementation (Dec 5).** Owner: C — Product. This document is the team's product contract: **what** we deliver (KPIs, user stories, formulas, acceptance checks). How the platform delivers it is in [ARCHITECTURE.md](ARCHITECTURE.md); the tables are in [DATA_MODEL.md](DATA_MODEL.md); who builds what and when is in [PLAN.md](PLAN.md).
 
 The first release focuses on **Mission 1: Live board** and **Mission 3: Lost trips**. A historical demand baseline supports the lost-trip estimate. History and weather remain required inputs even though separate demand-pattern and monthly-trend dashboards are outside the first release.
 
@@ -10,7 +10,7 @@ The first release focuses on **Mission 1: Live board** and **Mission 3: Lost tri
 
 ### M0 review summary
 
-This contract is adopted as the team's product definition. Design docs [ARCHITECTURE.md](ARCHITECTURE.md), [DATA_MODEL.md](DATA_MODEL.md) and [MISSIONS.md](MISSIONS.md) follow it. Changes made during review, each marked *M0 review* in place:
+This contract is adopted as the team's product definition. [ARCHITECTURE.md](ARCHITECTURE.md) and [DATA_MODEL.md](DATA_MODEL.md) follow it. The former `MISSIONS.md` was merged into section 14. Changes made during review, each marked *M0 review* in place:
 
 | # | Change | Why |
 |---|---|---|
@@ -427,3 +427,60 @@ The 10-15 minute presentation should show architecture, table grains, a live sta
 - [Open-Meteo historical weather](https://open-meteo.com/en/docs/historical-weather-api) and [forecast weather](https://open-meteo.com/en/docs): hourly weather sources and timezone controls.
 - [DuckDB Parquet](https://duckdb.org/docs/stable/data/parquet/overview) and [concurrency](https://duckdb.org/docs/stable/connect/concurrency): processing and publication design references.
 - [Streamlit fragments](https://docs.streamlit.io/develop/api-reference/execution-flow/st.fragment) and [caching](https://docs.streamlit.io/develop/concepts/architecture/caching): dashboard refresh and cache behavior.
+
+## 14. P1 and P2 definitions, sanity checks and talking points
+
+*Merged from the former `MISSIONS.md`. P0 formulas are in sections 3 and 9; this section covers what comes after P0 passes.*
+
+### 14.1 Mission 2 — Demand patterns (P1)
+
+**DP-01, usual departures:** `gold.demand_profile` (built in P0) shown as a heat map, weekday × local hour, for a chosen station, plus the top 20 stations by average daily departures. The P0 baseline uses the cold months (D8); for this view, the same calculation over all loaded months is acceptable if labelled.
+
+- **Denominator:** every calendar hour in the loaded months, including zero-trip hours (`silver.station_hour`), limited to the station's supported period. Counting only busy hours would inflate the average.
+- **Sanity check:** the system-wide weekday curve peaks around 8 am and 5–6 pm New York time. This also tests the time-zone handling (D3).
+
+**DP-02, busiest routes:** trips per resolved start → end pair over the loaded months, with average duration. Round trips (start = end) are listed apart, because they're mostly leisure. Dashboard: top 20, as a table and as lines on the map.
+
+**DP-03, rain effect:** for each historical hour, system trips joined to `silver.weather_hour` on the UTC hour.
+
+- Compare wet and dry hours only within the same weekday type (weekday or weekend) and local hour: `effect = avg_trips(wet) / avg_trips(dry) − 1` per cell, then averaged across cells weighted by number of hours.
+- **Why hourly:** in April, the daily averages for wet and dry weekdays barely differed (140k against 137k), yet the two rainiest days were the quietest (24.6 mm → 39k trips). Rain at 3 am doesn't stop a 6 pm commute.
+- Dashboard: one headline ("rain cuts trips by X% in the hour") and the hourly curve, wet against dry.
+
+**Done when:** each answers its question in a single query on a gold table and passes its sanity check.
+
+### 14.2 Mission 4 — Usage over time (4a P1, 4b P2)
+
+**UT-01, month after month (P1):** `gold.usage_monthly` — trips, trips per day, e-bike share (`electric_bike` trips ÷ trips), member share, average duration. Needs all 10 months loaded (D20). Dashboard: trips per month, and e-bike share on its own axis.
+
+**Today vs usual (P2):** today's departures per hour estimated from drops in `num_bikes_available` between snapshots (D7), against the sum over NYC stations of the cold-month baseline for today's weekday and hour. The live estimate undercounts (a bike leaving and another arriving between two snapshots cancel out), so present the **shape** of `today / usual` during the day, not its absolute level, with each hour's weather alongside.
+
+### 14.3 Mission 5, our own — next-hour shortage risk (LT-04, P2)
+
+Extends the LT-02 action queue from stations empty **now** to stations **about to be** empty or full, while there's still time to send a truck. It needs an arrivals baseline next to the departures one.
+
+- `net_outflow_per_min = (expected departures − expected arrivals) per hour / 60` for the current weekday and hour
+- **Empty soon:** if positive, `minutes_to_empty = bikes_available / net_outflow_per_min`
+- **Full soon:** the mirror case, `minutes_to_full = docks_available / net inflow per minute`
+- **Ranking:** expected unmet departures in the next hour if nothing is done
+
+Stations already empty aren't "predicted": they're on the live board.
+
+### 14.4 P0 sanity checks (in addition to section 12)
+
+- Every monitored NYC station appears exactly once in `live_board`, whatever its states.
+- Durations are never negative.
+- Today's estimated unmet departures stay a small share of a usual day's trips (a few percent at most). A larger number points to a units or time-zone bug.
+
+### 14.5 Talking points for the jury
+
+- **Why the formula matters** (brief: "a station empty for 40 minutes at its busiest hour matters more than one empty all night"):
+
+| Station | Empty | Expected departures at that time | Estimated unmet departures |
+|---|---|---|---|
+| A | 40 min at 8 am | 30 per hour | 40 × 30 / 60 = **20** |
+| B | 6 h overnight, 1–7 am | 0.5 per hour | 360 × 0.5 / 60 = **3** |
+
+- **It's a lower bound:** the historical rate is itself lowered at stations that were often empty, because riders can't take a bike that isn't there.
+- **Seasonality:** no December in the history; the cold-month baseline is a proxy (D8).
+- **Bike type:** a station holding only e-bikes isn't empty, even if a rider wanted a classic bike.

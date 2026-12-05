@@ -1,15 +1,15 @@
 # Architecture
 
-Status: **M0 draft**. Each decision in section 7 is *proposed* until the team agrees, then *confirmed*.
-The product definition (KPIs, user stories, acceptance checks) is [PRODUCT.md](PRODUCT.md); this document describes how the platform delivers it.
+**Status: v1, frozen for implementation (Dec 5).** Change it through a pull request that updates the decision log.
+What we deliver is in [PRODUCT.md](PRODUCT.md); the tables are in [DATA_MODEL.md](DATA_MODEL.md); who builds what and when is in [PLAN.md](PLAN.md).
 
 ## 1. Principles
 
 1. **Land raw first (bronze), transform later.** Every source is written to disk as received before any processing. If a transform is wrong, we fix it and rebuild; the raw data is still there.
 2. **Every step can run twice.** Loads skip or overwrite what they already did. Rerunning never duplicates rows.
-3. **One writer to the warehouse.** Only the scheduler writes to DuckDB. The dashboard reads published Parquet files; a small manifest switches it to a new version only once that version is complete.
-4. **Failures are visible, not silent.** Every fetch is logged. Gaps in collection appear as "unknown" in the data, never as "empty".
-5. **Few moving parts.** Each component must be explainable in one sentence.
+3. **One writer to the warehouse.** Only the scheduler writes to DuckDB. The dashboard reads published Parquet files.
+4. **Failures are visible, not silent.** Every fetch is logged. Gaps in collection appear as `UNKNOWN`, never as "empty".
+5. **Few moving parts.** Each component can be explained in one sentence.
 
 ## 2. Overview
 
@@ -20,107 +20,210 @@ flowchart LR
     GCS[GCS bucket<br/>10 monthly zips]
     OM[Open-Meteo<br/>archive + forecast]
   end
-  subgraph Ingestion
-    COL[collector<br/>always on]
-    SCH[scheduler<br/>loaders + dbt]
-  end
-  subgraph Storage
-    RAW[(data/raw<br/>files as received)]
-    WH[(warehouse.duckdb<br/>bronze → silver → gold)]
-    SRV[(published/&lt;run_id&gt;/*.parquet<br/>+ current.json)]
-  end
+  COL[collector<br/>always on]
+  SCH[scheduler<br/>loaders → dbt → publish]
+  RAW[(data/raw<br/>bronze files as received)]
+  WH[(warehouse.duckdb<br/>bronze → silver → gold)]
+  PUB[(data/published<br/>gold Parquet + current.json)]
   DASH[Streamlit dashboard]
 
   GBFS --> COL --> RAW
   GCS --> SCH
   OM --> SCH
   SCH --> RAW
-  RAW --> SCH --> WH --> SCH --> SRV --> DASH
+  RAW --> SCH --> WH
+  SCH --> PUB --> DASH
 ```
 
 ## 3. Components
 
-| Component | Responsibility (one sentence) | Runs | Reads | Writes | On failure |
+| Component | Folder | Responsibility (one sentence) | Runs | Writes | On failure |
 |---|---|---|---|---|---|
-| **collector** | Fetch the live GBFS feeds at their `ttl` and save every new snapshot untouched. | Always on, Docker `restart: unless-stopped` | GBFS HTTP | `data/raw/gbfs/`, fetch log | Retries with backoff, logs the error, keeps looping. Never touches DuckDB, so nothing downstream can stop it. |
-| **scheduler** | Run the loaders and `dbt build` on a fixed cadence, then publish the gold tables. | Always on, a simple Python loop; never two runs at once | `data/raw/`, GCS, Open-Meteo | `warehouse.duckdb`, `published/`, load log | A failed step is logged and retried at the next tick; other steps still run. |
-| **trip loader** | Load each month from the bucket once, as a faithful Parquet copy. | Called by the scheduler at start-up, then daily | GCS | `data/raw/trips/` | A month that fails is retried next time; loaded months are skipped. |
-| **weather loader** | Keep hourly weather from Jan 1 to now + 24 h. | Called by the scheduler every hour | Open-Meteo | `data/raw/weather/` | Keeps the last good file; freshness panel shows the delay. |
-| **dbt project** | Turn raw data into tested, documented tables. | Called by the scheduler | `warehouse.duckdb` bronze schema | silver and gold schemas | `dbt build` stops on a failed test, so bad data never reaches gold. |
-| **dashboard** | Show each mission's answer and the freshness of every source. | Always on | `published/current.json` → that run's Parquet files | nothing | Shows the last complete publication; its age is computed from the current clock, so stale data never looks current. |
+| **collector** | `collector/` | Fetch the live GBFS feeds at their `ttl` and save every new snapshot untouched. | Always on, Docker `restart: unless-stopped` | `data/raw/gbfs/`, fetch log ([I1](#i1--collector--bronze-gbfs-files)) | Retries with backoff, logs the error, keeps looping. Never touches DuckDB. |
+| **trip loader** | `loaders/` | Copy each selected month from the bucket once, as a faithful Parquet copy. | Called by the scheduler at start-up, then daily | `data/raw/trips/` ([I2](#i2--trip-loader--bronze-trip-files)) | A failed month is retried next time; loaded months are skipped. |
+| **weather loader** | `loaders/` | Keep hourly weather from Jan 1 to now + 48 h. | Called by the scheduler every hour | `data/raw/weather/` ([I3](#i3--weather-loader--bronze-weather-files)) | Keeps the last good files; health panel shows the delay. |
+| **dbt project** | `dbt/` | Turn bronze into tested silver and gold tables. | Called by the scheduler | `warehouse.duckdb` | A failed test stops the build, so bad data never reaches gold. |
+| **scheduler** | `scheduler/` | Run loaders, then `dbt build`, then publish gold, on a fixed cadence. | Always on; one run at a time (lock file) | `data/published/` ([I4](#i4--gold--dashboard-publication)) | A failed step is logged and retried next tick; the last publication stays live. |
+| **dashboard** | `dashboard/` | Show each KPI and the trust panel to the operations team. | Always on | nothing | Shows the last complete publication with its true age. |
 
 ## 4. Cadence
 
 | What | How often | Why |
 |---|---|---|
 | `station_status` | every 60 s | Its `ttl` is 60 s; polling faster gives nothing new. |
-| `station_information`, `system_regions` | every hour | Changes rarely. |
-| GBFS files → DuckDB, then rebuild **all of today's** live models (snapshots, intervals, live board, lost trips today, pipeline health) | every 60 s (`TRANSFORM_INTERVAL_SECONDS`) | Matches the feed's `ttl`. Rebuilding today from scratch makes reruns and late snapshots correct by construction (D17). |
-| Weather | every hour | Recent hours come from the forecast API (`past_days`); older ones from the archive API. |
+| `station_information`, `system_regions` | every hour, and at start-up | Changes rarely. |
+| Live cycle: load new GBFS files, rebuild **all of today's** live tables, publish | every 60 s (`TRANSFORM_INTERVAL_SECONDS`) | Rebuilding today from scratch makes reruns and late snapshots correct by construction (D17). |
+| Weather | every hour | Recent hours from the forecast API, older ones from the archive (D16). |
 | Trip months | at start-up, then daily | The bucket changes at most once a month. |
-| History models (demand, routes, rain, usage) | after a trip or weather load | Expensive, and their inputs change rarely. |
-| Publish `published/<run_id>/` then update `current.json` | after every successful build | The dashboard always reads one complete, consistent version (D13). |
+| History tables (`silver.station_hour`, `gold.demand_profile`, P1 tables) | after a trip or weather load | Expensive, and their inputs change rarely. |
 
-## 5. Storage layout
+## 5. Repository layout
 
 ```
-data/                                     (git-ignored, rebuilt by the pipelines)
-├── raw/
+collector/         GBFS poller (service)                         owner: A — Ingestion
+loaders/           trip + weather loaders (called by scheduler)  owner: A — Ingestion
+scheduler/         loop: loaders → dbt build → publish           owner: A — Ingestion
+dbt/               dbt project (DuckDB)                          owner: B — Modeling
+  models/bronze/           sources over data/raw/
+  models/silver/staging/   stg_ views: typing only
+  models/silver/core/      clean, linked tables
+  models/gold/             business tables + published tables
+dashboard/         Streamlit app                                 owner: C — Product
+scripts/           one-off helpers (check_sources.py, sample data)
+tests/             pytest for Python code; dbt tests live in dbt/
+docs/              this documentation
+data/              git-ignored: raw files, warehouse, publications
+secrets/           git-ignored: gcs-key.json
+docker-compose.yml, Dockerfile, pyproject.toml, uv.lock, .env.example
+```
+
+## 6. Storage layout
+
+```
+data/
+├── raw/                                                   (bronze files)
 │   ├── gbfs/<feed>/dt=YYYY-MM-DD/<last_updated>.json.gz   one file per new snapshot, bytes as received
-│   ├── gbfs/_fetch_log.jsonl                              one line per fetch attempt (ok / unchanged / error)
+│   ├── gbfs/_fetch_log.jsonl                              one line per fetch attempt
 │   ├── trips/zip/YYYYMM-citibike-tripdata.zip             exact copy of the bucket object
 │   ├── trips/parquet/month=YYYYMM/part-*.parquet          all columns as text, same rows as the CSVs
-│   └── weather/<archive|forecast>/<fetched_at>.json       API responses as received
-├── warehouse.duckdb                      written by the scheduler only
+│   ├── trips/_manifest.jsonl                              one line per loaded month
+│   └── weather/<archive|forecast>/<fetched_at>.json       API responses as received (+ request in the manifest)
+├── warehouse.duckdb                                       written by the scheduler only
 └── published/
-    ├── <run_id>/*.parquet + run_metadata.json   one complete publication (last few kept)
-    └── current.json                             points to the latest complete run, written last
+    ├── <run_id>/<table>.parquet + run_metadata.json       one complete publication (last 10 kept)
+    └── current.json                                       written last; points to the latest complete run
 ```
 
-Sizes:
+Sizes: about 1,440 GBFS files a day; trip zips 6.6 GB for all 10 months (1.5 GB for the 4 default months); unzipped CSVs (0.75–4 GB per month) are deleted after conversion.
 
-- **GBFS:** about 1 file per minute, roughly 1.4k files a day.
-- **Trip zips:** 6.6 GB in total.
-- **Parquet:** smaller than the CSVs. The unzipped CSVs, about 0.75–4 GB per month, are deleted after conversion.
+## 7. Interfaces between components
 
-## 6. Running anywhere
+These contracts let the three owners work in parallel from T+0. Change one only together with its consumer.
+
+### I1 — collector → bronze GBFS files
+- **File:** `data/raw/gbfs/<feed>/dt=<UTC date of last_updated>/<last_updated>.json.gz`, the response body **byte for byte**, gzip-compressed. Written to a temporary name, then renamed, so readers never see half a file.
+- **Feeds:** `station_status`, `station_information`, `system_regions` (+ `gbfs` index at start-up).
+- **Fetch log:** `data/raw/gbfs/_fetch_log.jsonl`, one JSON line per attempt:
+
+```json
+{"fetched_at_utc": "2026-12-08T14:03:01Z", "feed": "station_status", "url": "https://…",
+ "http_status": 200, "outcome": "new | unchanged | error", "last_updated": 1796387803,
+ "ttl": 60, "version": "2.3", "bytes": 512331, "sha256": "…", "file": "station_status/dt=…/1796387803.json.gz",
+ "error": null}
+```
+
+### I2 — trip loader → bronze trip files
+- **Inputs:** `GCS_BUCKET`, `TRIP_MONTHS` (D20).
+- **Files:** zip copied as is; each CSV part converted to Parquet **with every column as text** (no type inference: `7293.10` must stay `7293.10`), plus a `_source_file` column.
+- **Manifest:** `data/raw/trips/_manifest.jsonl`, one line per month loaded: `month`, `object`, `generation`, `md5`, `size`, `parts`, `rows`, `loaded_at_utc`. A month is skipped when the same `generation` is already in the manifest (D11).
+
+### I3 — weather loader → bronze weather files
+- **Point:** Central Park, 40.7829, −73.9654 (D12). **Time zone requested:** GMT (D3).
+- **Variables:** `temperature_2m, precipitation, rain, snowfall, wind_speed_10m, weather_code`.
+- **Calls:** archive API from 2026-01-01 to today; forecast API with `past_days=7&forecast_days=2` (D16).
+- **Files:** `data/raw/weather/<archive|forecast>/<fetched_at>.json` as received; the request parameters go in `data/raw/weather/_manifest.jsonl`.
+
+### I4 — gold → dashboard publication
+After each successful build, the scheduler writes `data/published/<run_id>/` (one Parquet file per table below + `run_metadata.json`), checks it, then replaces `data/published/current.json`:
+
+```json
+{"run_id": "20261208T140301Z", "published_at_utc": "2026-12-08T14:03:09Z",
+ "tables": ["live_board", "lost_trips_station_day", "pipeline_health"]}
+```
+
+`run_metadata.json` holds calculation time, latest source times, loaded trip months, collection start, baseline version and the configuration.
+
+**P0 published tables and columns** (the dashboard is built against these from T+0, on sample data):
+
+| Table | Columns |
+|---|---|
+| `live_board` | `station_id, name, lat, lon, capacity, bikes_available, ebikes_available, docks_available, bikes_disabled, docks_disabled, rental_state, return_state, empty_since_utc, full_since_utc, empty_minutes, full_minutes, start_unknown, expected_departures_per_hour, estimated_lost_trips_today, baseline_available, action_label, last_reported_utc, report_age_s, run_id` |
+| `lost_trips_station_day` | `station_id, name, date_ny, estimated_unmet_departures, scored_empty_seconds, unscored_empty_seconds, unknown_seconds, covered_seconds, baseline_version, run_id` |
+| `pipeline_health` | `measure_id, label, numerator, denominator, value, source_time_utc, run_id`, with `measure_id` among `DQ-01`…`DQ-04` and `FRESH-gbfs`, `FRESH-weather`, `FRESH-trips` |
+
+P1 tables (`demand_profile`, `top_routes`, `rain_effect`, `usage_monthly`) are added to the same publication when they exist; their columns follow [DATA_MODEL.md](DATA_MODEL.md).
+
+## 8. Configuration (`.env`)
+
+| Variable | Default | Used by |
+|---|---|---|
+| `GOOGLE_APPLICATION_CREDENTIALS` | `secrets/gcs-key.json` | trip loader |
+| `GCS_BUCKET` | `dbtaquila-bikeshare-history` | trip loader |
+| `TRIP_MONTHS` | `202601,202602,202603,202610` (D20) | trip loader |
+| `GBFS_INDEX_URL` | `https://gbfs.citibikenyc.com/gbfs/2.3/gbfs.json` | collector |
+| `DATA_DIR` | `data` | all |
+| `BUSINESS_TIMEZONE` | `America/New_York` | dbt |
+| `TRANSFORM_INTERVAL_SECONDS` | `60` | scheduler |
+
+Business thresholds (`MAX_STATION_REPORT_AGE_SECONDS`, `MAX_HOLD_SECONDS`, `BASELINE_MIN_SAMPLE_HOURS`, `WET_HOUR_THRESHOLD_MM`, …) are defined, with their reasons, in [PRODUCT.md §10](PRODUCT.md#10-proposed-configuration). They are dbt variables, copied into every `run_metadata.json`.
+
+## 9. Running anywhere
 
 - `docker compose up` starts the collector, the scheduler and the dashboard. The only manual step is placing the key in `secrets/gcs-key.json`.
-- `TRIP_MONTHS` in `.env` limits the history to a few months for a quick start. Downloading all 10 months took about 11 minutes at the speed we measured (157 MB in 16 s).
-- Without the key, the platform still runs: live board and weather work; history-based missions show "no trip data".
+- Default `TRIP_MONTHS` downloads 1.5 GB (about 3 minutes at the speed we measured). Set all 10 months for the monthly trend (6.6 GB, about 11 minutes).
+- Without the key, the platform still runs: live board, weather and health work; history-based KPIs show "estimate unavailable".
 
-## 7. Decision log
+## 10. Security
 
-| # | Decision | Status | Why / evidence |
-|---|---|---|---|
-| D1 | **Station key = live `station_id`, stored as text.** | proposed | Live IDs mix UUIDs and long numbers (712 of 2,520 are numeric), so never cast them. All 2,520 status rows join to `station_information`. |
-| D2 | **Trips link to stations through `silver.station_id_map`:** `short_name` first, then exact name, then nearest live station within 150 m. Match method is stored. | proposed | April test: `short_name` matches 98% of stations and 97.4% of trips. Leftovers are moved or re-coded stations 40–150 m away. Trip IDs must be read as text (`7293.10` ≠ `7293.1`). |
-| D3 | **Store UTC; derive New York local; join sources on the UTC hour; group "hour of day" in New York time.** Weather is requested in GMT and converted by us. | proposed | Trips are naive NY time; GBFS is Unix seconds. A UTC join key is never ambiguous at daylight-saving changes. |
-| D4 | **Two independent conditions per snapshot.** Rental: `UNKNOWN` → `INACTIVE` → `RENTALS_DISABLED` → `EMPTY` → `AVAILABLE`. Return: `UNKNOWN` → `INACTIVE` → `RETURNS_DISABLED` → `FULL` → `AVAILABLE`. | proposed — replaces the single-state rule | Adopted from [PRODUCT.md](PRODUCT.md) section 8. A station can rent and refuse returns at the same time; one combined state hides that. Live check: 100 stations not renting, 120 empty, 130 full. |
-| D5 | **Evidence is `UNKNOWN` when the station report is older than 300 s, the feed older than 300 s, or the collector older than 2 polls.** Intervals use sample-and-hold, capped at 2 polls. State changes are timed with `last_reported`. | proposed — threshold measured | Active stations re-report every 2–4 min (p50 136 s, p99 215 s); only 1 of 2,425 was above 300 s. The 82 "silent" stations seen earlier were mostly decommissioned ones (D18). Replaces the earlier 15-minute rule, which was far too loose. |
-| D6 | **Scope = region named "NYC District"**, looked up by name, not by a hard-coded ID. Stations with no region take the region of their nearest station. | proposed | 2,402 NYC, 78 Jersey City, 28 Hoboken, 12 with no region. |
-| D7 | **Today's departures are estimated from drops in `num_bikes_available` between consecutive snapshots.** A change of 5 or more bikes in one step counts as rebalancing, not riders. | proposed | Trip history stops in October. This undercounts when a bike leaves and another arrives within the same minute; we present it as an estimate. |
-| D8 | **Seasonal baseline = cold months in the history (Jan, Feb, Mar, Oct), same weekday type.** | proposed | No December in the data. Stated openly as a limit. |
-| D9 | **Lost trips = Σ over usable empty time of the station's expected departures per hour × seconds / 3600, split at local-hour and New York midnight boundaries.** Shown as "estimated unmet departures"; unscored and unknown time are published next to it. | proposed | Weighs a peak-hour outage far above a night one, as the brief asks. A lower bound, because the historical rate is itself lowered at stations that were often empty. |
-| D10 | **Rain effect is measured at the hourly grain.** | proposed | April: daily averages hide the effect (rainy weekdays 140k against dry 137k), yet the two worst days were the rainiest (24.6 mm → 39k trips). |
-| D11 | **Trip loads are per month: keep the zip, convert to all-text Parquet, skip a month already loaded with the same GCS object generation.** | proposed | Idempotent; a republished month is reloaded automatically. One month profiled in about 4 s with DuckDB. |
-| D12 | **One weather point: Central Park (40.7829, −73.9654).** | proposed | NYC's reference station. Hourly rain is broadly uniform at city scale; per-borough points are a later improvement. |
-| D13 | **The dashboard reads Parquet files published under a new `run_id`; `current.json` is written last and points to the latest complete run.** | proposed — replaces the `serving.duckdb` swap | Adopted from [PRODUCT.md](PRODUCT.md) section 11. DuckDB allows one writer per file; reading Parquet never locks, and a failed run leaves the previous publication intact. |
-| D14 | **Snapshot files are named by the feed's `last_updated`.** | proposed | Re-fetching the same snapshot overwrites an identical file, so restarts never duplicate data. |
-| D15 | **Never derive capacity from the counts; use `capacity` from `station_information`.** | proposed | In 816 of 2,520 stations, bikes + docks (available + disabled) ≠ `capacity`. |
-| D16 | **Recent weather (last 7 days + next 24 h) comes from the forecast API; older from the archive API.** The archive wins when both exist. | proposed — archive delay to measure in M2 | The archive API lags behind real time by a few days. |
-| D17 | **Each live cycle rebuilds all of today's intervals and estimates from today's clean snapshots.** | proposed | About 3.5M rows a day, seconds in DuckDB. Reruns and late snapshots need no special logic. |
-| D18 | **`last_reported` before 2020 counts as missing.** | proposed | 42 decommissioned stations report `86400` (Jan 2, 1970). |
+- The key is read-only and lives in `secrets/`, which git ignores. It is mounted into the scheduler container only.
+- The dashboard reads published gold tables only, never bronze files or credentials.
 
-## 8. Security
+## 11. Verified source facts
 
-- The key is read-only and lives in `secrets/`, which git ignores. It is mounted into the scheduler container only; the collector and dashboard never see it.
-- The dashboard exposes published gold tables only, never bronze files or credentials.
+Checked on Dec 5, 2026; re-check at T+0 with `scripts/check_sources.py`.
 
-## 9. Open questions for M2 (spikes)
+**GBFS**
+- Index `gbfs.citibikenyc.com/gbfs/2.3/gbfs.json` points to feeds under `gbfs.lyft.com/gbfs/2.3/bkn/en/`. `version` = 2.3; `ttl` = 60 s on `station_status` and `station_information`.
+- 2,520 stations; every `station_status` row joins `station_information` on `station_id`. IDs mix UUIDs and long numbers (712 numeric), so they're text.
+- `short_name` looks like `6560.01`, the same format as the trip files' station IDs.
+- `vehicle_types`: `1` = classic, `2` = e-bike. `num_bikes_available` already includes e-bikes.
+- Active stations re-report every 2–4 min: `last_reported` age p50 136 s, p95 207 s, p99 215 s.
+- **42 stations report `last_reported = 86400`** (Jan 2, 1970): decommissioned; treated as missing (D18).
+- In 816 stations, available + disabled bikes and docks ≠ `capacity` (D15).
+- Regions: `71` NYC District (2,402 stations), `70` JC District (78), `311` Hoboken District (28), and some with 0 stations today (`185` Bronx, `8D`, `IC HQ`, `testzone`). **12 stations have no region:** 9 in NYC, 3 in Hoboken (`short_name` `HB…`).
+- At one check: 120 empty, 130 full, 100 not renting.
 
-1. How long, how much disk and how much RAM to convert the largest month (Jun, 1 GB zip) to Parquet?
-2. ~~Is the staleness threshold right?~~ Answered: active stations re-report every 2–4 min, so 300 s is right (D5).
-3. Does the snapshot-delta estimate (D7) look plausible: a morning peak around 8 am and an evening one around 5–6 pm?
-4. How many days does the Open-Meteo archive lag (D16)?
-5. Are there trip station IDs that map to two different live stations, or two IDs to one station?
+**Trips (GCS)**
+- Bucket `dbtaquila-bikeshare-history`: `202601`…`202610-citibike-tripdata.zip`, 165 MB to 1,051 MB each, 6.6 GB in total. The key can read objects but can't list buckets.
+- April: 4 CSV parts, 3.86M rows, columns exactly as in the brief, every day of the month present.
+- Quality (April): 0 duplicate `ride_id`; 1,939 trips with no start station and 10,498 with no end station; 766 over 24 h; 0 negative and 0 under 1 min.
+- Link: start station ID = live `short_name` for 98% of stations, 97.4% of trips. The 44 others are moved or re-coded stations 40–150 m from a live one (e.g. `5561.06` → `5561.08`, same name).
+- April: 72% of trips on e-bikes, 84% by members.
+
+**Weather (Open-Meteo)**
+- Archive `archive-api.open-meteo.com/v1/archive` and forecast `api.open-meteo.com/v1/forecast` both answer without a key.
+- April's two quietest days were its rainiest (24.6 mm → 39k trips; 6.9 mm → 52k), yet the daily averages for wet and dry weekdays barely differ: the effect shows only at the hourly grain (D10).
+
+## 12. Decision log
+
+All decisions are **adopted** for v1. A change needs a PR that edits this table.
+
+| # | Decision | Why / evidence |
+|---|---|---|
+| D1 | **Station key = live `station_id`, stored as text.** | IDs mix UUIDs and numbers; all status rows join station information. |
+| D2 | **Trips link to stations through `silver.station_id_map`:** `short_name` first, then exact name, then the nearest live station within 150 m. The method is stored; ambiguous IDs stay unresolved. | `short_name` covers 97.4% of trips; leftovers are relocated stations. |
+| D3 | **Store UTC; derive New York local time; join sources on the UTC hour; group "hour of day" in New York time.** Weather is requested in GMT. | Trips are naive NY time, GBFS is Unix seconds. A UTC key is never ambiguous at daylight-saving changes. |
+| D4 | **Two independent conditions per snapshot.** Rental: `UNKNOWN` → `INACTIVE` → `RENTALS_DISABLED` → `EMPTY` → `AVAILABLE`. Return: `UNKNOWN` → `INACTIVE` → `RETURNS_DISABLED` → `FULL` → `AVAILABLE`. | A station can rent while refusing returns. From PRODUCT.md §8. |
+| D5 | **Evidence is `UNKNOWN` when the station report or the feed is older than 300 s, or the collector is 2 polls late.** Intervals use sample-and-hold, capped at 2 polls; changes are timed with `last_reported`. | Active stations report every 2–4 min (p99 215 s). |
+| D6 | **NYC scope:** exclude stations in the regions named `JC District`, `Hoboken District`, `testzone` and `IC HQ` (looked up by name); a station with no region is excluded if its `short_name` starts with `HB` or `JC`. Everything else is NYC. | 9 of the 12 stations without a region are in NYC. |
+| D7 | **Today's departures (P2 only) are estimated from drops in `num_bikes_available`;** a change of ≥ 5 bikes in one step is rebalancing. | No trip history for today. Undercounts; presented as an estimate. |
+| D8 | **The demand baseline uses the cold months (Jan, Feb, Mar, Oct) for December estimates.** | No December in the data; said openly. |
+| D9 | **Estimated unmet departures = Σ expected departures per hour × usable empty seconds / 3600, split at local hours and New York midnight.** Unscored and unknown time published next to it. | A peak-hour outage weighs more than a night one, as the brief asks. A lower bound. |
+| D10 | **Rain effect is measured at the hourly grain; wet hour = precipitation ≥ 0.1 mm.** | Daily totals hide the effect. |
+| D11 | **Trip loads are per month: keep the zip, convert to all-text Parquet, skip a month whose GCS generation is already loaded.** | Idempotent; a republished month is reloaded. |
+| D12 | **One weather point: Central Park (40.7829, −73.9654).** | NYC's reference weather station; rain is broadly uniform at city scale. Chosen over Times Square. |
+| D13 | **The dashboard reads Parquet published under a new `run_id`; `current.json` is written last.** | Reading Parquet never locks DuckDB; a failed run leaves the previous publication intact. |
+| D14 | **Snapshot files are named by the feed's `last_updated`.** | Re-fetching the same snapshot rewrites an identical file: no duplicates after a restart. |
+| D15 | **Capacity comes from `station_information`, never from the counts.** | Counts don't add up to capacity in 816 stations. |
+| D16 | **Weather per UTC hour: the archive value when it exists, otherwise the latest forecast.** Forecast hours stay labelled as forecasts. | The archive lags real time by a few days; the forecast's `past_days=7` covers the gap. |
+| D17 | **Each live cycle rebuilds all of today from today's clean snapshots.** | About 3.5M rows a day: seconds in DuckDB. No late-data logic needed. |
+| D18 | **`last_reported` before 2020 counts as missing.** | 42 decommissioned stations report `86400`. |
+| D19 | **Repository layout by component** (section 5), dbt folders by medallion layer. | Each owner works in their own folders. |
+| D20 | **Default `TRIP_MONTHS` = Jan, Feb, Mar, Oct** (1.5 GB); all 10 months on the demo machine. | Exactly the months the baseline needs (D8), fast for the jury. Monthly trend (P1) needs all 10. |
+
+## 13. Open questions (M2 spikes, before the day)
+
+1. Time, disk and RAM to convert the largest month (June, 1 GB zip) to Parquet.
+2. How many days the Open-Meteo archive lags (D16).
+3. Trip station IDs that map to two live stations, or two IDs to one station (D2).
+4. P2 only: does the snapshot-drop estimate (D7) show peaks around 8 am and 5–6 pm?

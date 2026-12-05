@@ -1,6 +1,6 @@
 # Data model
 
-Status: **M0 draft**. Decisions referenced as D1–D18 are in [ARCHITECTURE.md](ARCHITECTURE.md#7-decision-log). KPI IDs (LB-, LT-, DQ-) refer to [PRODUCT.md](PRODUCT.md).
+**Status: v1, frozen for implementation (Dec 5).** Owner: B — Modeling. Decisions D1–D20 are in [ARCHITECTURE.md §12](ARCHITECTURE.md#12-decision-log); KPI IDs (LB-, LT-, DQ-, DP-, UT-) and their formulas are in [PRODUCT.md](PRODUCT.md).
 
 **Layers (medallion).** Each layer is a DuckDB schema; table names match [PRODUCT.md](PRODUCT.md).
 
@@ -81,7 +81,7 @@ Loaded incrementally: a file already loaded (by `_source_file`) is never loaded 
 | `silver.stg_station_status` | Casts types; adds `snapshot_at_utc` (the file's `last_updated`) and `last_reported_utc`. |
 | `silver.stg_station_information` | Keeps the latest version of each station. |
 | `silver.stg_trips` | Parses timestamps (NY local → UTC); trims names; keeps IDs as text; computes `duration_min`; flags invalid rows. |
-| `silver.stg_weather_hourly` | One row per UTC hour: archive wins over forecast, and the newest fetch wins among forecasts (D16). |
+| `silver.stg_weather_hourly` | Typed hourly rows from every response, labelled `archive` or `forecast`, with the fetch time. |
 
 ## 6. Silver core — cleaned and linked
 
@@ -91,7 +91,7 @@ Loaded incrementally: a file already loaded (by `_source_file`) is never loaded 
 | `station_id` **PK** | Live ID (text, D1) |
 | `short_name` | The ID used in trip files |
 | `name`, `lat`, `lon`, `capacity` | From the latest `station_information` (D15) |
-| `region_name`, `is_nyc` | From `system_regions` (D6); gold keeps `is_nyc` only |
+| `region_name`, `is_nyc` | From `system_regions`; `is_nyc` follows the rule in D6. Gold keeps `is_nyc` stations only |
 | `first_seen_utc`, `last_seen_utc` | When our collector first and last saw it |
 
 ### `silver.station_id_map` — one station ID seen in the trip files
@@ -167,8 +167,8 @@ Zero-trip hours are written explicitly, so averages in `gold.demand_profile` are
 | `hour_utc` **PK** | |
 | `hour_ny`, `date_ny`, `hour_of_day_ny`, `day_of_week_ny` | |
 | `temperature_c`, `precipitation_mm`, `rain_mm`, `snowfall_cm`, `wind_speed_kmh`, `weather_code` | From Open-Meteo, Central Park point (D12) |
-| `rain_bucket` | `dry` (0 mm), `light` (< 1 mm), `rain` (≥ 1 mm) |
-| `source` | `archive` or `forecast` |
+| `is_wet` | `precipitation_mm ≥ WET_HOUR_THRESHOLD_MM` (0.1 mm, D10) |
+| `source` | `archive` when it exists for that hour, otherwise the latest `forecast` (D16) |
 
 Tests: no missing hour between Jan 1 and now + 24 h.
 
@@ -181,21 +181,23 @@ Tests: no missing hour between Jan 1 and now + 24 h.
 | `state` | The rental or return state values above |
 | `period_end_utc` | Null while the period is ongoing |
 | `duration_min`, `is_ongoing` | |
-| `started_before_collection` | True if the station was already in this state at our first snapshot, so the duration is a minimum |
+| `start_unknown` | True if the station was already in this state at our first snapshot, so the duration is a minimum ("observed since …") |
 
-Built with "gaps and islands" over the snapshots, rebuilt for all of today on every cycle (D17). Changes are timed with `last_reported`; each observation is held for at most 2 polls, and evidence older than the freshness limits becomes `UNKNOWN` (D5). This is `gold.station_interval` in PRODUCT.md.
+Built with "gaps and islands" over the snapshots, rebuilt for all of today on every cycle (D17). Changes are timed with `last_reported`; each observation is held for at most 2 polls, and evidence older than the freshness limits becomes `UNKNOWN` (D5). 
 
 ### Dashboard tables (published)
 
-| Mart | One row = | Mission |
-|---|---|---|
-| `gold.live_board` | one monitored NYC station at one publication: rental and return states, observed durations, bikes, docks, expected departures per hour now | 1 (LB-01–03, LT-02) |
-| `gold.demand_profile` | one station × day of week × hour of day: average departures per hour | 2 (and the rate used in 3) |
-| `gold.top_routes` | one start station → end station pair: trips and average duration | 2 |
-| `gold.rain_effect` | one weekday type × hour of day × rain bucket: average system trips per hour | 2 |
-| `gold.lost_trips_station_day` | one station on one New York date: estimated unmet departures, with scored, unscored and unknown seconds | 3 (LT-01) |
-| `gold.usage_monthly` | one month: trips, e-bike share, member share, average duration | 4 |
-| `gold.today_vs_usual` | one hour of today: estimated departures against the usual for that weekday and hour | 4 |
-| `gold.pipeline_health` | one quality measure at one publication: numerator, denominator, value | trust (DQ-01–04) |
+Published tables are listed with their exact columns in [ARCHITECTURE.md §7 (I4)](ARCHITECTURE.md#i4--gold--dashboard-publication).
 
-The exact formulas are in [MISSIONS.md](MISSIONS.md).
+| Table | Priority | One row = | KPIs |
+|---|---|---|---|
+| `gold.live_board` | P0 | one monitored NYC station at one publication: rental and return states, observed durations, bikes, docks, expected departures per hour now, action label | LB-01–03, LT-02 |
+| `gold.demand_profile` | P0 | one station × day of week × hour of day: average departures per hour, sample hours, baseline version (cold months, D8) | used by LT-01/02; DP-01 |
+| `gold.lost_trips_station_day` | P0 | one station on one New York date: estimated unmet departures, with scored, unscored and unknown seconds | LT-01 |
+| `gold.pipeline_health` | P0 | one quality or freshness measure at one publication: numerator, denominator, value | DQ-01–04 |
+| `gold.top_routes` | P1 | one start station → end station pair: trips and average duration | DP-02 |
+| `gold.rain_effect` | P1 | one weekday type × hour of day × wet/dry: average system trips per hour | DP-03 |
+| `gold.usage_monthly` | P1 | one month: trips, trips per day, e-bike share, member share, average duration | UT-01 |
+| `gold.today_vs_usual` | P2 | one hour of today: estimated departures against the usual for that weekday and hour | Mission 4b |
+
+Formulas for every KPI are in [PRODUCT.md](PRODUCT.md) (§3 and §9 for P0, §14 for P1/P2).
