@@ -1,4 +1,4 @@
-# One image for every BikeOps service (collector, scheduler, dashboard). Stack: docs/ARCHITECTURE.md D21.
+# One image for every BikeOps service (collector, loaders, scheduler, dashboard). Stack: docs/ARCHITECTURE.md D21.
 FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim
 
 ENV UV_COMPILE_BYTECODE=1 \

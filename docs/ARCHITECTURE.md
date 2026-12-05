@@ -5,9 +5,9 @@ What we deliver is in [PRODUCT.md](PRODUCT.md); the tables are in [DATA_MODEL.md
 
 ## 1. Principles
 
-1. **Land raw first (bronze), transform later.** Every source is written to disk as received before any processing. If a transform is wrong, we fix it and rebuild; the raw data is still there.
+1. **Land raw first (bronze), transform later.** **All three sources** — the live feed, the trip bucket and the weather API — are written to disk exactly as received, before any processing, and the platform never modifies or deletes them (section 6.1). If a transform is wrong, we fix it and rebuild from the raw files.
 2. **Every step can run twice.** Loads skip or overwrite what they already did. Rerunning never duplicates rows.
-3. **One writer to the warehouse.** Only the scheduler writes to DuckDB. The dashboard reads published Parquet files.
+3. **Ingestion and transformation are separate services.** The collector and the loaders land raw files; only the scheduler writes to DuckDB, and it never calls a source (D22). The dashboard reads published Parquet files.
 4. **Failures are visible, not silent.** Every fetch is logged. Gaps in collection appear as `UNKNOWN`, never as "empty".
 5. **Few moving parts.** Each component can be explained in one sentence.
 
@@ -21,16 +21,17 @@ flowchart LR
     OM[Open-Meteo<br/>archive + forecast]
   end
   COL[collector<br/>always on]
-  SCH[scheduler<br/>loaders → dbt → publish]
+  LOAD[loaders<br/>start-up, hourly, daily]
+  SCH[scheduler<br/>dbt build → publish]
   RAW[(data/raw<br/>bronze files as received)]
   WH[(warehouse.duckdb<br/>bronze → silver → gold)]
   PUB[(data/published<br/>gold Parquet + current.json)]
   DASH[Streamlit dashboard]
 
   GBFS --> COL --> RAW
-  GCS --> SCH
-  OM --> SCH
-  SCH --> RAW
+  GCS --> LOAD
+  OM --> LOAD
+  LOAD --> RAW
   RAW --> SCH --> WH
   SCH --> PUB --> DASH
 ```
@@ -40,10 +41,10 @@ flowchart LR
 | Component | Folder | Responsibility (one sentence) | Runs | Writes | On failure |
 |---|---|---|---|---|---|
 | **collector** | `collector/` | Fetch the live GBFS feeds at their `ttl` and save every new snapshot untouched. | Always on, Docker `restart: unless-stopped` | `data/raw/gbfs/`, fetch log ([I1](#i1--collector--bronze-gbfs-files)) | Retries with backoff, logs the error, keeps looping. Never touches DuckDB. |
-| **trip loader** | `loaders/` | Copy each selected month from the bucket once, as a faithful Parquet copy. | Called by the scheduler at start-up, then daily | `data/raw/trips/` ([I2](#i2--trip-loader--bronze-trip-files)) | A failed month is retried next time; loaded months are skipped. |
-| **weather loader** | `loaders/` | Keep hourly weather from Jan 1 to now + 48 h. | Called by the scheduler every hour | `data/raw/weather/` ([I3](#i3--weather-loader--bronze-weather-files)) | Keeps the last good files; health panel shows the delay. |
+| **trip loader** | `loaders/` | Copy each selected month from the bucket once, keep the original zip untouched, and add an all-text Parquet copy for querying. | `loaders` service: at start-up, then daily | `data/raw/trips/` ([I2](#i2--trip-loader--bronze-trip-files)) | A failed month is retried next time; loaded months are skipped. |
+| **weather loader** | `loaders/` | Save every archive and forecast response as received, covering Jan 1 to now + 48 h. | `loaders` service: at start-up, then every hour (full archive daily) | `data/raw/weather/` ([I3](#i3--weather-loader--bronze-weather-files)) | Keeps the last good files; health panel shows the delay. |
 | **dbt project** | `dbt/` | Turn bronze into tested silver and gold tables. | Called by the scheduler | `warehouse.duckdb` | A failed test stops the build, so bad data never reaches gold. |
-| **scheduler** | `scheduler/` | Run loaders, then `dbt build`, then publish gold, on a fixed cadence. | Always on; one run at a time (lock file) | `data/published/` ([I4](#i4--gold--dashboard-publication)) | A failed step is logged and retried next tick; the last publication stays live. |
+| **scheduler** | `scheduler/` | Run `dbt build` over what has landed in `data/raw`, then publish gold, on a fixed cadence. It calls no source. | Always on; one run at a time (lock file) | `data/published/` ([I4](#i4--gold--dashboard-publication)) | A failed step is logged and retried next tick; the last publication stays live. |
 | **dashboard** | `dashboard/` | Show each KPI and the trust panel to the operations team. | Always on | nothing | Shows the last complete publication with its true age. |
 
 ## 4. Cadence
@@ -61,8 +62,8 @@ flowchart LR
 
 ```
 collector/         GBFS poller (service)                         owner: A — Ingestion
-loaders/           trip + weather loaders (called by scheduler)  owner: A — Ingestion
-scheduler/         loop: loaders → dbt build → publish           owner: A — Ingestion
+loaders/           trip + weather loaders (service `loaders`)    owner: A — Ingestion
+scheduler/         loop: dbt build → publish                     owner: A — Ingestion
 dbt/               dbt project (DuckDB)                          owner: B — Modeling
   models/bronze/           sources over data/raw/
   models/silver/staging/   stg_ views: typing only
@@ -85,17 +86,30 @@ data/
 ├── raw/                                                   (bronze files)
 │   ├── gbfs/<feed>/dt=YYYY-MM-DD/<last_updated>.json.gz   one file per new snapshot, bytes as received
 │   ├── gbfs/_fetch_log.jsonl                              one line per fetch attempt
-│   ├── trips/zip/YYYYMM-citibike-tripdata.zip             exact copy of the bucket object
-│   ├── trips/parquet/month=YYYYMM/part-*.parquet          all columns as text, same rows as the CSVs
-│   ├── trips/_manifest.jsonl                              one line per loaded month
-│   └── weather/<archive|forecast>/<fetched_at>.json       API responses as received (+ request in the manifest)
+│   ├── trips/zip/YYYYMM/<generation>.zip                  bucket object byte for byte, one file per GCS generation
+│   ├── trips/parquet/month=YYYYMM/part-*.parquet          lossless all-text copy of the latest generation, for querying
+│   ├── trips/_manifest.jsonl                              one line per loaded month and generation
+│   ├── weather/<archive|forecast>/dt=YYYY-MM-DD/<fetched_at>.json.gz   every API response body as received, gzip
+│   └── weather/_manifest.jsonl                            one line per request (URL, parameters, status, checksum)
 ├── warehouse.duckdb                                       written by the scheduler only
 └── published/
     ├── <run_id>/<table>.parquet + run_metadata.json       one complete publication (last 10 kept)
     └── current.json                                       written last; points to the latest complete run
 ```
 
-Sizes: about 1,440 GBFS files a day; trip zips 6.6 GB for all 10 months (1.5 GB for the 4 default months); unzipped CSVs (0.75–1.1 GB per month) are deleted after conversion; Parquet is about 6× smaller than the CSVs (June: 168 MB).
+Sizes: about 1,440 GBFS files a day; trip zips 6.6 GB for all 10 months (1.5 GB for the 4 default months); Parquet is about 6× smaller than the CSVs (June: 168 MB); weather responses are well under 1 MB each.
+
+### 6.1 Raw data retention — all three sources
+
+Raw files are the platform's record of what each source sent. They are the input to every rebuild: deleting `warehouse.duckdb` and rebuilding from `data/raw/` gives the same tables.
+
+| Source | Kept exactly as received | Derived copy (may be rebuilt) | Metadata kept | Integrity check | Ever rewritten or deleted? |
+|---|---|---|---|---|---|
+| **GBFS live feed** | Every new snapshot body of `station_status`, `station_information`, `system_regions`, and the `gbfs` index | — | Fetch log, one line per attempt, errors included (I1) | `sha256` in the fetch log | **Never.** Re-fetching the same `last_updated` rewrites an identical file (D14). |
+| **GCS trip history** | Each month's zip, byte for byte, one file per GCS `generation` | All-text Parquet of the latest generation, for querying | Trip manifest: object, generation, crc32c, size, CSV parts, CSV rows, Parquet rows (I2) | `crc32c` compared with the bucket after download; CSV rows = Parquet rows, or the load fails | **Never.** A republished month is stored next to the old zip, not over it. |
+| **Open-Meteo weather** | Every archive and forecast response body, including provisional values later superseded | — | Weather manifest: fetch time, API, full URL with parameters, HTTP status, checksum (I3) | `sha256` in the manifest | **Never.** Each fetch is a new file; silver picks which value counts for each hour (D16). |
+
+The only files the platform deletes are temporary or derived: the unzipped CSVs once the Parquet copy is verified, `*.tmp` files left by an interrupted write, and publications older than the last 10.
 
 ## 7. Interfaces between components
 
@@ -115,14 +129,16 @@ These contracts let the three owners work in parallel from T+0. Change one only 
 
 ### I2 — trip loader → bronze trip files
 - **Inputs:** `GCS_BUCKET`, `TRIP_MONTHS` (D20).
-- **Files:** zip copied as is; **every `.csv` inside it, whatever its name** (April uses `…-part1.csv`, June `…_1.csv`), converted to Parquet **with every column as text** (no type inference: `7293.10` must stay `7293.10`), plus a `_source_file` column. Unzip one month, convert with one DuckDB `COPY … TO … (FORMAT parquet)`, then delete the CSVs.
-- **Manifest:** `data/raw/trips/_manifest.jsonl`, one line per month loaded: `month`, `object`, `generation`, `crc32c`, `size`, `parts`, `rows`, `loaded_at_utc`. A month is skipped when the same `generation` is already in the manifest (D11). Don't rely on `md5`: it is empty for some objects (June).
+- **Original:** the zip is saved byte for byte as `trips/zip/YYYYMM/<generation>.zip`, and its `crc32c` is compared with the bucket's after download. A mismatch fails the load and deletes nothing.
+- **Parquet copy:** **every `.csv` inside the zip, whatever its name** (April uses `…-part1.csv`, June `…_1.csv`), converted to Parquet **with every column as text** (no type inference: `7293.10` must stay `7293.10`), plus a `_source_file` column. Unzip to a temporary folder, convert with one DuckDB `COPY … TO … (FORMAT parquet)`, check that the Parquet has as many rows as the CSVs, then delete the CSVs. A row mismatch fails the load loudly.
+- **Manifest:** `data/raw/trips/_manifest.jsonl`, one line per month and generation loaded: `month`, `object`, `generation`, `crc32c`, `size`, `zip_file`, `parts`, `csv_rows`, `parquet_rows`, `loaded_at_utc`. A month is skipped when the same `generation` is already in the manifest (D11). Don't rely on `md5`: it is empty for some objects (June).
 
 ### I3 — weather loader → bronze weather files
 - **Point:** Central Park, 40.7829, −73.9654 (D12). **Time zone requested:** GMT (D3).
 - **Variables:** `temperature_2m, precipitation, rain, snowfall, wind_speed_10m, weather_code`.
-- **Calls:** archive API from 2026-01-01 to **today at most** (a later `end_date` is rejected with an error); forecast API with `past_days=7&forecast_days=2`. Re-fetch the archive's last 7 days on every run: its recent values are provisional (D16).
-- **Files:** `data/raw/weather/<archive|forecast>/<fetched_at>.json` as received; the request parameters go in `data/raw/weather/_manifest.jsonl`.
+- **Calls:** the full archive range, 2026-01-01 to **today at most** (a later `end_date` is rejected with an error), at start-up and then daily; every hour, the archive's last 7 days (its recent values are provisional, D16) and the forecast with `past_days=7&forecast_days=2`.
+- **Files:** `data/raw/weather/<archive|forecast>/dt=<UTC date>/<fetched_at>.json.gz`, the response body **byte for byte** (never parsed and re-serialized), gzip-compressed, written to a temporary name then renamed. Each fetch is a new file.
+- **Manifest:** `data/raw/weather/_manifest.jsonl`, one JSON line per request, errors included: `fetched_at_utc`, `api` (`archive` or `forecast`), `url` with every parameter, `http_status`, `bytes`, `sha256`, `file`, `error`.
 
 ### I4 — gold → dashboard publication
 After each successful build, the scheduler writes `data/published/<run_id>/` (one Parquet file per table below + `run_metadata.json`), checks it, then replaces `data/published/current.json`:
@@ -140,7 +156,7 @@ After each successful build, the scheduler writes `data/published/<run_id>/` (on
 |---|---|
 | `live_board` | `station_id, name, lat, lon, capacity, bikes_available, ebikes_available, docks_available, bikes_disabled, docks_disabled, rental_state, return_state, empty_since_utc, full_since_utc, empty_minutes, full_minutes, start_unknown, expected_departures_per_hour, estimated_lost_trips_today, baseline_available, action_label, last_reported_utc, report_age_s, run_id` |
 | `lost_trips_station_day` | `station_id, name, date_ny, estimated_unmet_departures, scored_empty_seconds, unscored_empty_seconds, unknown_seconds, covered_seconds, baseline_version, run_id` |
-| `pipeline_health` | `measure_id, label, numerator, denominator, value, source_time_utc, run_id`, with `measure_id` among `DQ-01`…`DQ-04` and `FRESH-gbfs`, `FRESH-weather`, `FRESH-trips` |
+| `pipeline_health` | `measure_id, label, numerator, denominator, value, source_time_utc, run_id`, with `measure_id` among `DQ-01`…`DQ-04`, `FRESH-gbfs`, `FRESH-collector`, `FRESH-weather`, `FRESH-trips` and `COLLECTION-start` |
 
 P1 tables (`demand_profile`, `top_routes`, `rain_effect`, `usage_monthly`) are added to the same publication when they exist; their columns follow [DATA_MODEL.md](DATA_MODEL.md).
 
@@ -148,7 +164,7 @@ P1 tables (`demand_profile`, `top_routes`, `rain_effect`, `usage_monthly`) are a
 
 | Variable | Default | Used by |
 |---|---|---|
-| `GOOGLE_APPLICATION_CREDENTIALS` | `secrets/gcs-key.json` | trip loader |
+| `GOOGLE_APPLICATION_CREDENTIALS` | `secrets/gcs-key.json` | trip loader (`loaders` service) |
 | `GCS_BUCKET` | `dbtaquila-bikeshare-history` | trip loader |
 | `TRIP_MONTHS` | `202601,202602,202603,202610` (D20) | trip loader |
 | `GBFS_INDEX_URL` | `https://gbfs.citibikenyc.com/gbfs/2.3/gbfs.json` | collector |
@@ -161,7 +177,8 @@ Business thresholds (`MAX_STATION_REPORT_AGE_SECONDS`, `MAX_HOLD_SECONDS`, `BASE
 
 ## 9. Running anywhere
 
-- `docker compose up --build` starts the collector, the scheduler and the dashboard from **one image** (`Dockerfile`, dependencies installed exactly from `uv.lock`). The only manual step is placing the key in `secrets/gcs-key.json`; it is mounted read-only into the scheduler only, and `.dockerignore` keeps it, `.env` and `data/` out of the image.
+- `docker compose up --build` starts four services from **one image** (`Dockerfile`, dependencies installed exactly from `uv.lock`): `collector` and `loaders` land raw data, `scheduler` transforms and publishes, `dashboard` shows it. The only manual step is placing the key in `secrets/gcs-key.json`; it is mounted read-only into `loaders` only, and `.dockerignore` keeps it, `.env` and `data/` out of the image.
+- Start-up order needs no coordination: the scheduler waits for the first GBFS files, and each build includes trips and weather as soon as their files have landed (D23). First publication: about 1 minute after start; trips: about 3 minutes later.
 - All data lives in the Docker volume `bikeops-data` (mounted at `/app/data`; read-only for the dashboard). A named volume avoids file-permission problems on any OS. Inspect it with `docker compose exec collector ls data/raw`; reset it with `docker compose down -v`.
 - Outside Docker (development and tests), the same code runs with `uv run`, using `./data`.
 - Default `TRIP_MONTHS` downloads 1.5 GB (about 2.5 minutes at the 10.5 MB/s we measured). All 10 months: 6.6 GB, about 11 minutes. Download dominates: converting a month takes seconds.
@@ -169,7 +186,7 @@ Business thresholds (`MAX_STATION_REPORT_AGE_SECONDS`, `MAX_HOLD_SECONDS`, `BASE
 
 ## 10. Security
 
-- The key is read-only and lives in `secrets/`, which git ignores. It is mounted into the scheduler container only.
+- The key is read-only and lives in `secrets/`, which git ignores. It is mounted into the `loaders` container only.
 - The dashboard reads published gold tables only, never bronze files or credentials.
 
 ## 11. Verified source facts
@@ -217,7 +234,7 @@ All decisions are **adopted** for v1. A change needs a PR that edits this table.
 | D8 | **The demand baseline uses the cold months (Jan, Feb, Mar, Oct) for December estimates.** | No December in the data; said openly. |
 | D9 | **Estimated unmet departures = Σ expected departures per hour × usable empty seconds / 3600, split at local hours and New York midnight.** Unscored and unknown time published next to it. | A peak-hour outage weighs more than a night one, as the brief asks. A lower bound. |
 | D10 | **Rain effect is measured at the hourly grain; wet hour = precipitation ≥ 0.1 mm.** | Daily totals hide the effect. |
-| D11 | **Trip loads are per month: keep the zip, convert to all-text Parquet, skip a month whose GCS generation is already loaded.** | Idempotent; a republished month is reloaded. |
+| D11 | **Trip loads are per month: keep every zip version untouched (one file per GCS generation), verify it, convert to all-text Parquet, skip a month whose generation is already loaded.** | Idempotent; a republished month is reloaded without losing the original (section 6.1). |
 | D12 | **One weather point: Central Park (40.7829, −73.9654).** | NYC's reference weather station; rain is broadly uniform at city scale. Chosen over Times Square. |
 | D13 | **The dashboard reads Parquet published under a new `run_id`; `current.json` is written last.** | Reading Parquet never locks DuckDB; a failed run leaves the previous publication intact. |
 | D14 | **Snapshot files are named by the feed's `last_updated`.** | Re-fetching the same snapshot rewrites an identical file: no duplicates after a restart. |
@@ -227,7 +244,9 @@ All decisions are **adopted** for v1. A change needs a PR that edits this table.
 | D18 | **`last_reported` before 2020 counts as missing.** | 42 decommissioned stations report `86400`. |
 | D19 | **Repository layout by component** (section 5), dbt folders by medallion layer. | Each owner works in their own folders. |
 | D20 | **Default `TRIP_MONTHS` = Jan, Feb, Mar, Oct** (1.5 GB); all 10 months on the demo machine. | Exactly the months the baseline needs (D8), fast for the jury. Monthly trend (P1) needs all 10. |
-| D21 | **Stack, pinned in `uv.lock`:** Python 3.12 (uv 0.11), DuckDB 2.0.1, dbt-core 1.12.8 + dbt-duckdb 1.11.1, Streamlit 1.68, google-cloud-storage 3.17, httpx 0.29, pandas 3.1, pyarrow 26, tenacity 9.2, plotly 7.2; dev: pytest, ruff. One Docker image (`ghcr.io/astral-sh/uv:python3.12-bookworm-slim` + git), three Compose services, one named data volume. | Chosen in M0 (no server, fast on a laptop, tests and lineage in dbt, one-command start); set up and verified in M1: `docker compose build`, `dbt debug` and the source check pass in the container. |
+| D21 | **Stack, pinned in `uv.lock`:** Python 3.12 (uv 0.11), DuckDB 2.0.1, dbt-core 1.12.8 + dbt-duckdb 1.11.1, Streamlit 1.68, google-cloud-storage 3.17, httpx 0.29, pandas 3.1, pyarrow 26, tenacity 9.2, plotly 7.2; dev: pytest, ruff. One Docker image (`ghcr.io/astral-sh/uv:python3.12-bookworm-slim` + git), four Compose services (since D22), one named data volume. | Chosen in M0 (no server, fast on a laptop, tests and lineage in dbt, one-command start); set up and verified in M1: `docker compose build`, `dbt debug` and the source check pass in the container. |
+| D22 | **Raw data lands before, and independently of, the scheduler.** The `collector` (GBFS) and `loaders` (GCS trips, Open-Meteo) services write `data/raw`; the `scheduler` only reads it, runs dbt and publishes. | Every source is in bronze as received before any transform; a slow 1.5 GB download never delays the live board; the key sits in one container. Changed on Dec 5 (the loaders were first steps inside the scheduler). |
+| D23 | **dbt models of an optional source are enabled only once it has landed** (`has_trips`, `has_weather` vars set by the scheduler from `data/raw`). | The platform runs, and its tests pass, with the live feed alone; trips and weather join the next build after they land. |
 
 ## 13. M2 spike results (Dec 5)
 

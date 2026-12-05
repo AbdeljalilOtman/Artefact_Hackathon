@@ -12,4 +12,6 @@ models/gold/             station_interval, demand_profile, live_board, lost_trip
 Run from the repo root: `uv run --env-file .env dbt build` (`.env` sets `DBT_PROJECT_DIR` and `DBT_PROFILES_DIR`). Schemas are named exactly `bronze`, `silver`, `gold` (`macros/generate_schema_name.sql`); thresholds are dbt `vars` in `dbt_project.yml`.
 
 Every table, its grain and its key: [DATA_MODEL.md](../docs/DATA_MODEL.md). Formulas: [PRODUCT.md](../docs/PRODUCT.md). Acceptance checks from PRODUCT.md §12 become dbt tests.
+Built so far (Dec 5): every bronze model; `stg_station_status`, `stg_station_information`, `stg_trips`, `stg_weather_hourly`; `dim_station`, `station_snapshot`, `weather_hour`; gold `station_interval`, `live_board`, `pipeline_health`. Trip and weather models are enabled by the `has_trips` / `has_weather` vars, which the scheduler sets (D23); by hand: `uv run --env-file .env dbt build --vars '{"has_trips": true, "has_weather": true}'`.
+
 **Done when (M5):** `dbt build` passes and at least 97% of trips link to a station.

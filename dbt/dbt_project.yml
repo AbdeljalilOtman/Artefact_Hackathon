@@ -42,3 +42,11 @@ vars:
   weather_min_sample_hours: 8
   wet_hour_threshold_mm: 0.1
   link_max_distance_m: 150
+  # MVP additions (Mission 1)
+  live_window_hours: 24          # station_snapshot keeps this many hours before the calculation time
+  maintenance_min_disabled_share: 0.3  # disabled bikes + docks, as a share of capacity, for "review maintenance" (about p95)
+  # Set by the scheduler on every build (see scheduler/pipeline.py)
+  run_id: "dev"
+  has_trips: false
+  has_weather: false
+  trip_months_requested: 0

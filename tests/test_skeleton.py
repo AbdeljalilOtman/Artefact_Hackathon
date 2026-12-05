@@ -9,7 +9,7 @@ from common.settings import load_settings
 
 
 @pytest.mark.parametrize(
-    "module", ["common.settings", "collector", "loaders.trips", "loaders.weather", "scheduler"]
+    "module", ["common.settings", "collector.gbfs", "loaders.trips", "loaders.weather", "scheduler.pipeline"]
 )
 def test_component_imports(module):
     importlib.import_module(module)

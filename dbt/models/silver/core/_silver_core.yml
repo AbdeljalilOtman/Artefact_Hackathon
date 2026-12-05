@@ -1,0 +1,34 @@
+version: 2
+models:
+  - name: dim_station
+    description: One live station in New York (D1, D6, D15). docs/DATA_MODEL.md §6.
+    columns:
+      - name: station_id
+        data_tests: [unique, not_null]
+      - name: is_nyc
+        data_tests: [not_null]
+  - name: station_snapshot
+    description: One station observed in one feed snapshot, rental and return states (D4, D5).
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [station_id, snapshot_at_utc]
+    columns:
+      - name: station_id
+        data_tests: [not_null]
+      - name: rental_state
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [UNKNOWN, INACTIVE, RENTALS_DISABLED, EMPTY, AVAILABLE]
+      - name: return_state
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [UNKNOWN, INACTIVE, RETURNS_DISABLED, FULL, AVAILABLE]
+  - name: weather_hour
+    config:
+      enabled: "{{ var('has_weather', false) }}"
+    columns:
+      - name: hour_utc
+        data_tests: [unique, not_null]

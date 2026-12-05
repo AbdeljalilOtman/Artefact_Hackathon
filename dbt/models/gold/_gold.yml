@@ -1,0 +1,26 @@
+version: 2
+models:
+  - name: station_interval
+    description: One continuous period a NYC station spent in one rental or return state.
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [station_id, condition, period_start_utc]
+    columns:
+      - name: duration_min
+        data_tests:
+          - non_negative
+  - name: live_board
+    description: One monitored NYC station at one publication (I4). Mission 1.
+    columns:
+      - name: station_id
+        data_tests: [unique, not_null]
+      - name: action_label
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [review replenishment, review bike removal, review maintenance, service restricted, verify data]
+  - name: pipeline_health
+    columns:
+      - name: measure_id
+        data_tests: [unique, not_null]
