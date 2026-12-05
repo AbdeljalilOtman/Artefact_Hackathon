@@ -6,7 +6,7 @@
 
 A small data platform for the Artefact Data Engineering hackathon (Dec 8, 2026, 6 hours). It collects Citi Bike's live station feed all day, joins it with the trip history and the weather, and shows the operations team which stations are empty or full right now and how many trips that probably cost today.
 
-**Status (Dec 5):** MVP running end to end — all three sources land in `data/raw` as received, dbt builds bronze → silver → gold, and the dashboard shows **Mission 1 (live board)**. Next: Mission 3, lost trips (M7). Progress by milestone: [PLAN.md §3.1](docs/PLAN.md#31-mvp-built-ahead-dec-5).
+**Status (Dec 5):** P0 running end to end — all three sources land in `data/raw` as received, dbt builds bronze → silver → gold, and the dashboard shows **Mission 1 (live board)** and **Mission 3 (estimated lost trips today, action queue)**. Next: P1 (M7b) and the clean-clone test (M9). Progress by milestone: [PLAN.md §3.1](docs/PLAN.md#31-mvp-built-ahead-dec-5).
 
 ## Start here
 

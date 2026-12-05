@@ -1,15 +1,20 @@
 """Scheduler: transform what is already in data/raw, then publish gold (interfaces I4).
 
-The scheduler never calls a source. The collector (GBFS) and the loaders service (GCS trips, Open-Meteo)
+The scheduler never calls a source (D22). The collector (GBFS) and the loaders service (GCS trips, Open-Meteo)
 land raw files first; each cycle the scheduler runs `dbt build` over them and, if it passes, publishes:
 
   data/published/<run_id>/<table>.parquet + run_metadata.json   one complete publication (last 10 kept)
   data/published/current.json                                    written last; points to the latest run
+
+History models (dbt tag `history`: trips, station_hour, demand_profile) take about a minute over 11M trips, so
+they are rebuilt only when the trip manifest or the dbt code changed (D24); every other cycle excludes them and
+the live models reuse the last history tables.
 """
 
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import logging
 import os
@@ -29,13 +34,16 @@ PUBLISHED_TABLES = [
     "live_board",
     "pipeline_health",
     "lost_trips_station_day",
+    "lost_trips_segment",
+    "station_interval",
     "demand_profile",
     "top_routes",
     "rain_effect",
     "usage_monthly",
 ]
 KEEP_RUNS = 10
-DBT_TIMEOUT_S = 600
+DBT_TIMEOUT_S = 1800
+HISTORY_TABLES = ("silver", "trip"), ("silver", "station_hour"), ("gold", "demand_profile")
 
 
 def _any(pattern_root: Path, pattern: str) -> bool:
@@ -57,7 +65,41 @@ def raw_status(raw: Path) -> dict:
     }
 
 
-def run_dbt(settings: Settings, run_id: str, status: dict) -> bool:
+def history_signature(settings: Settings) -> str:
+    """Changes when a trip month lands or the dbt code changes: then the history models must be rebuilt."""
+    h = hashlib.sha256()
+    manifest = settings.raw_dir / "trips" / "_manifest.jsonl"
+    h.update(manifest.read_bytes() if manifest.exists() else b"")
+    project = Path(os.environ.get("DBT_PROJECT_DIR", "dbt"))
+    for f in sorted(project.glob("**/*")):
+        if f.suffix in (".sql", ".yml") and "target" not in f.parts and "logs" not in f.parts:
+            h.update(f.as_posix().encode() + f.read_bytes())
+    return h.hexdigest()
+
+
+def _state_path(settings: Settings) -> Path:
+    return settings.data_dir / ".history_state.json"
+
+
+def needs_history(settings: Settings, status: dict, signature: str) -> bool:
+    if not status["has_trips"]:
+        return False  # history models are disabled without trips (D23)
+    state = _state_path(settings)
+    if not state.exists() or json.loads(state.read_text()).get("signature") != signature:
+        return True
+    if not settings.warehouse_path.exists():
+        return True
+    con = duckdb.connect(str(settings.warehouse_path), read_only=True)
+    try:
+        existing = set(
+            con.execute("select table_schema, table_name from information_schema.tables").fetchall()
+        )
+    finally:
+        con.close()
+    return not all(t in existing for t in HISTORY_TABLES)
+
+
+def run_dbt(settings: Settings, run_id: str, status: dict, with_history: bool = True) -> bool:
     dbt_vars = {
         "run_id": run_id,
         "has_trips": status["has_trips"],
@@ -65,13 +107,16 @@ def run_dbt(settings: Settings, run_id: str, status: dict) -> bool:
         "trip_months_requested": len(settings.trip_months),
     }
     cmd = ["dbt", "build", "--vars", json.dumps(dbt_vars), "--quiet", "--no-use-colors"]
+    cmd += ["--exclude", "test_type:unit"]  # unit tests run in pytest, not every minute
+    if not with_history:
+        cmd += ["tag:history"]
     started = time.monotonic()
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=DBT_TIMEOUT_S, check=False)
     took = time.monotonic() - started
     if proc.returncode != 0:
         log.error("dbt build failed in %.1fs:\n%s", took, (proc.stdout + proc.stderr)[-4000:])
         return False
-    log.info("dbt build passed in %.1fs", took)
+    log.info("dbt build passed in %.1fs%s", took, " (history rebuilt)" if with_history else "")
     return True
 
 
@@ -104,6 +149,11 @@ def publish(settings: Settings, run_id: str, status: dict) -> Path:
         collection_start = con.execute("select min(snapshot_at_utc) from silver.station_snapshot").fetchone()[
             0
         ]
+        baseline_version = (
+            con.execute("select any_value(baseline_version) from gold.demand_profile").fetchone()[0]
+            if "demand_profile" in existing
+            else None
+        )
     finally:
         con.close()
     if "live_board" not in tables or rows["live_board"] == 0:
@@ -120,7 +170,7 @@ def publish(settings: Settings, run_id: str, status: dict) -> Path:
         "trip_months_loaded": sorted({r["month"] for r in trip_manifest}),
         "trip_months_requested": list(settings.trip_months),
         "sources": status,
-        "baseline_version": None,
+        "baseline_version": baseline_version,
         "config": {
             "business_timezone": settings.business_timezone,
             "transform_interval_seconds": settings.transform_interval_seconds,
@@ -143,8 +193,14 @@ def cycle(settings: Settings) -> str:
         log.info("waiting for the collector's first GBFS files in %s", settings.raw_dir / "gbfs")
         return "waiting"
     run_id = utc_now().strftime("%Y%m%dT%H%M%SZ")
-    if not run_dbt(settings, run_id, status):
+    signature = history_signature(settings)
+    with_history = needs_history(settings, status, signature)
+    if with_history:
+        log.info("trip history or dbt code changed: rebuilding the history models (about a minute)")
+    if not run_dbt(settings, run_id, status, with_history=with_history):
         return "failed"
+    if with_history:
+        write_atomic(_state_path(settings), json.dumps({"signature": signature, "run_id": run_id}).encode())
     run_dir = publish(settings, run_id, status)
     log.info("published %s (trips=%s, weather=%s)", run_dir.name, status["has_trips"], status["has_weather"])
     return "published"

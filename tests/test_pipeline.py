@@ -4,9 +4,11 @@ Uses synthetic snapshots timed relative to now, so the live window and freshness
 """
 
 import json
+import subprocess
 import time
 from pathlib import Path
 
+import duckdb
 import pandas as pd
 import pytest
 
@@ -36,6 +38,34 @@ def station(sid, bikes, docks, last_reported, installed=1, renting=1, returning=
 def write(gbfs, feed, last_updated, payload):
     body = json.dumps({"last_updated": last_updated, "ttl": 60, "version": "2.3", "data": payload}).encode()
     append_jsonl(gbfs / "_fetch_log.jsonl", save_snapshot(gbfs, feed, "https://x", 200, body))
+
+
+def write_trips(trips_dir):
+    """January 2026: station B (trip ID 1000.01) has exactly 12 departures in every hour; A has no trips."""
+    out = trips_dir / "parquet" / "month=202601" / "part-0.parquet"
+    out.parent.mkdir(parents=True)
+    duckdb.sql(f"""
+        copy (
+            select 'r' || h || '_' || k as ride_id, 'classic_bike' as rideable_type,
+                   strftime(ts, '%Y-%m-%d %H:%M:%S') as started_at,
+                   strftime(ts + interval 10 minute, '%Y-%m-%d %H:%M:%S') as ended_at,
+                   'Station B' as start_station_name, '1000.01' as start_station_id,
+                   'Station B' as end_station_name, '1000.01' as end_station_id,
+                   '40.7' as start_lat, '-74.0' as start_lng, '40.7' as end_lat, '-74.0' as end_lng,
+                   'member' as member_casual, 'synthetic.csv' as _source_file
+            from (select h, k, timestamp '2026-01-01' + to_hours(h) + to_minutes(k * 4) as ts
+                  from range(744) a(h), range(12) b(k))
+        ) to '{out}' (format parquet)""")
+    append_jsonl(
+        trips_dir / "_manifest.jsonl",
+        {
+            "month": "202601",
+            "generation": "1",
+            "csv_rows": 8928,
+            "parquet_rows": 8928,
+            "loaded_at_utc": "2026-12-05T00:00:00Z",
+        },
+    )
 
 
 @pytest.fixture(scope="module")
@@ -87,19 +117,22 @@ def _publish(data, monkeypatch):
                 ]
             },
         )
+    write_trips(data / "raw" / "trips")
     monkeypatch.setenv("DATA_DIR", str(data))
     monkeypatch.setenv("DBT_PROJECT_DIR", str(REPO / "dbt"))
     monkeypatch.setenv("DBT_PROFILES_DIR", str(REPO / "dbt"))
     monkeypatch.chdir(REPO)
     settings = load_settings()
-    assert raw_status(settings.raw_dir) == {"gbfs_ready": True, "has_trips": False, "has_weather": False}
+    assert raw_status(settings.raw_dir) == {"gbfs_ready": True, "has_trips": True, "has_weather": False}
     assert cycle(settings) == "published"
     pointer = json.loads((data / "published" / "current.json").read_text())
     board = pd.read_parquet(data / "published" / pointer["run_id"] / "live_board.parquet").set_index(
         "station_id"
     )
-    health = pd.read_parquet(data / "published" / pointer["run_id"] / "pipeline_health.parquet")
-    yield board, health.set_index("measure_id"), {"t1": t1, "now": now}
+    run_dir = data / "published" / pointer["run_id"]
+    health = pd.read_parquet(run_dir / "pipeline_health.parquet")
+    lost = pd.read_parquet(run_dir / "lost_trips_station_day.parquet").set_index("station_id")
+    yield board, health.set_index("measure_id"), {"t1": t1, "now": now, "lost": lost}
 
 
 def test_out_of_scope_station_is_not_on_the_board(published):
@@ -126,3 +159,36 @@ def test_stale_station_is_unknown_not_empty(published):
     assert board.loc["C", "rental_state"] == "UNKNOWN"
     assert board.loc["C", "action_label"] == "verify data"
     assert health.loc["DQ-01", "numerator"] == 2 and health.loc["DQ-01", "denominator"] == 3
+
+
+def test_lost_trips_use_the_station_baseline(published):
+    board, _, times = published
+    lost = times["lost"]
+    assert board.loc["B", "expected_departures_per_hour"] == pytest.approx(12)
+    assert bool(board.loc["B", "baseline_available"])
+    b = lost.loc["B"]
+    assert b.estimate_status == "complete" and b.scored_empty_seconds > 0
+    assert b.estimated_unmet_departures == pytest.approx(12 * b.scored_empty_seconds / 3600, abs=0.01)
+    assert board.loc["B", "estimated_lost_trips_today"] == pytest.approx(b.estimated_unmet_departures)
+
+
+def test_station_without_baseline_says_estimate_unavailable(published):
+    board, health, times = published
+    a = times["lost"].loc["A"]
+    assert a.estimate_status == "unavailable" and pd.isna(a.estimated_unmet_departures)
+    assert not bool(board.loc["A", "baseline_available"])
+    assert board.loc["A", "rental_state"] == "EMPTY"  # still on the board (DQ-04)
+    assert health.loc["DQ-04", "numerator"] == 1 and health.loc["DQ-04", "denominator"] == 2
+    assert health.loc["DQ-03", "value"] == pytest.approx(1.0)
+
+
+def test_lost_trips_unit_tests_pass(published):
+    """LT acceptance checks of PRODUCT.md §3.1/§9.2, as dbt unit tests (dbt/models/gold/_lost_trips_unit_tests.yml)."""
+    proc = subprocess.run(
+        ["dbt", "test", "--select", "test_type:unit", "--vars", '{"has_trips": true}', "--no-use-colors"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout[-3000:]
+    assert "PASS=2" in proc.stdout

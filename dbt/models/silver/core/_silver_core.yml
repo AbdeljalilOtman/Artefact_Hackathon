@@ -32,3 +32,35 @@ models:
     columns:
       - name: hour_utc
         data_tests: [unique, not_null]
+  - name: station_id_map
+    config:
+      enabled: "{{ var('has_trips', false) }}"
+    description: One station ID seen in the trip files, mapped to one live station (D2).
+    columns:
+      - name: trip_station_id
+        data_tests: [unique, not_null]
+      - name: match_method
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [short_name, name, nearest, unmatched]
+      - name: match_distance_m
+        data_tests:
+          - at_most:
+              arguments:
+                value: 150
+              config:
+                severity: warn
+  - name: trip
+    config:
+      enabled: "{{ var('has_trips', false) }}"
+    columns:
+      - name: ride_id
+        data_tests: [unique, not_null]
+  - name: station_hour
+    config:
+      enabled: "{{ var('has_trips', false) }}"
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [station_id, hour_utc]

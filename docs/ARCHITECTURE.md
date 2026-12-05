@@ -56,7 +56,7 @@ flowchart LR
 | Live cycle: load new GBFS files, rebuild **all of today's** live tables, publish | every 60 s (`TRANSFORM_INTERVAL_SECONDS`) | Rebuilding today from scratch makes reruns and late snapshots correct by construction (D17). |
 | Weather | every hour | Recent hours from the forecast API, older ones from the archive (D16). |
 | Trip months | at start-up, then daily | The bucket changes at most once a month. |
-| History tables (`silver.station_hour`, `gold.demand_profile`, P1 tables) | after a trip or weather load | Expensive, and their inputs change rarely. |
+| History tables (dbt tag `history`: `silver.station_id_map`, `trip`, `trip_rejects`, `station_hour`, `gold.demand_profile`) | when the trip manifest or the dbt code changes (D24) | About 50 s over 11M trips; their inputs change rarely. Other cycles take about 9 s. |
 
 ## 5. Repository layout
 
@@ -145,7 +145,8 @@ After each successful build, the scheduler writes `data/published/<run_id>/` (on
 
 ```json
 {"run_id": "20261208T140301Z", "published_at_utc": "2026-12-08T14:03:09Z",
- "tables": ["live_board", "lost_trips_station_day", "pipeline_health"]}
+ "tables": ["live_board", "pipeline_health", "lost_trips_station_day", "lost_trips_segment",
+            "station_interval", "demand_profile"]}
 ```
 
 `run_metadata.json` holds calculation time, latest source times, loaded trip months, collection start, baseline version and the configuration.
@@ -154,11 +155,14 @@ After each successful build, the scheduler writes `data/published/<run_id>/` (on
 
 | Table | Columns |
 |---|---|
-| `live_board` | `station_id, name, lat, lon, capacity, bikes_available, ebikes_available, docks_available, bikes_disabled, docks_disabled, rental_state, return_state, empty_since_utc, full_since_utc, empty_minutes, full_minutes, start_unknown, expected_departures_per_hour, estimated_lost_trips_today, baseline_available, action_label, last_reported_utc, report_age_s, run_id` |
-| `lost_trips_station_day` | `station_id, name, date_ny, estimated_unmet_departures, scored_empty_seconds, unscored_empty_seconds, unknown_seconds, covered_seconds, baseline_version, run_id` |
-| `pipeline_health` | `measure_id, label, numerator, denominator, value, source_time_utc, run_id`, with `measure_id` among `DQ-01`…`DQ-04`, `FRESH-gbfs`, `FRESH-collector`, `FRESH-weather`, `FRESH-trips` and `COLLECTION-start` |
+| `live_board` | `station_id, name, lat, lon, capacity, bikes_available, ebikes_available, docks_available, bikes_disabled, docks_disabled, rental_state, return_state, empty_since_utc, full_since_utc, empty_minutes, full_minutes, start_unknown, expected_departures_per_hour, baseline_available, baseline_sample_hours, estimated_lost_trips_today, lost_trips_estimate_status, action_label, last_reported_utc, report_age_s, snapshot_at_utc, run_id` |
+| `lost_trips_station_day` | `station_id, name, date_ny, estimated_unmet_departures, scored_empty_seconds, unscored_empty_seconds, unknown_seconds, covered_seconds, expected_seconds, estimate_status, baseline_version, run_id`; `estimate_status` is `complete`, `partial`, `unavailable` or `no empty time observed` |
+| `lost_trips_segment` | `station_id, date_ny, period_start_utc, piece_start_utc, piece_end_utc, empty_seconds, day_of_week_ny, hour_of_day_ny, start_unknown, expected_departures_per_hour, is_scored, estimated_unmet_departures, baseline_sample_hours, run_id`: the hour-by-hour calculation shown for a selected station |
+| `station_interval` | `station_id, condition, period_start_utc, state, period_end_utc, duration_min, is_ongoing, start_unknown, n_snapshots, first_obs_utc, last_obs_utc`: the selected station's timeline |
+| `demand_profile` | `station_id, day_of_week_ny, hour_of_day_ny, avg_departures_per_hour, avg_arrivals_per_hour, sample_hours, total_departures, is_usable, baseline_version` |
+| `pipeline_health` | `measure_id, label, numerator, denominator, value, source_time_utc, run_id`, with `measure_id` among `DQ-01`…`DQ-04`, `LT-01`, `FRESH-gbfs`, `FRESH-collector`, `FRESH-weather`, `FRESH-trips` and `COLLECTION-start` |
 
-P1 tables (`demand_profile`, `top_routes`, `rain_effect`, `usage_monthly`) are added to the same publication when they exist; their columns follow [DATA_MODEL.md](DATA_MODEL.md).
+P1 tables (`top_routes`, `rain_effect`, `usage_monthly`) are added to the same publication when they exist; their columns follow [DATA_MODEL.md](DATA_MODEL.md).
 
 ## 8. Configuration (`.env`)
 
@@ -172,6 +176,7 @@ P1 tables (`demand_profile`, `top_routes`, `rain_effect`, `usage_monthly`) are a
 | `BUSINESS_TIMEZONE` | `America/New_York` | dbt |
 | `TRANSFORM_INTERVAL_SECONDS` | `60` | scheduler |
 | `DBT_PROJECT_DIR`, `DBT_PROFILES_DIR` | `dbt` | dbt, run from the repo root |
+| `DUCKDB_MEMORY_LIMIT` | `3GB` | dbt (DuckDB spills to disk beyond it; the history rebuild peaks near 3 GB) |
 
 Business thresholds (`MAX_STATION_REPORT_AGE_SECONDS`, `MAX_HOLD_SECONDS`, `BASELINE_MIN_SAMPLE_HOURS`, `WET_HOUR_THRESHOLD_MM`, …) are defined, with their reasons, in [PRODUCT.md §10](PRODUCT.md#10-proposed-configuration). They are dbt variables, copied into every `run_metadata.json`.
 
@@ -247,6 +252,7 @@ All decisions are **adopted** for v1. A change needs a PR that edits this table.
 | D21 | **Stack, pinned in `uv.lock`:** Python 3.12 (uv 0.11), DuckDB 2.0.1, dbt-core 1.12.8 + dbt-duckdb 1.11.1, Streamlit 1.68, google-cloud-storage 3.17, httpx 0.29, pandas 3.1, pyarrow 26, tenacity 9.2, plotly 7.2; dev: pytest, ruff. One Docker image (`ghcr.io/astral-sh/uv:python3.12-bookworm-slim` + git), four Compose services (since D22), one named data volume. | Chosen in M0 (no server, fast on a laptop, tests and lineage in dbt, one-command start); set up and verified in M1: `docker compose build`, `dbt debug` and the source check pass in the container. |
 | D22 | **Raw data lands before, and independently of, the scheduler.** The `collector` (GBFS) and `loaders` (GCS trips, Open-Meteo) services write `data/raw`; the `scheduler` only reads it, runs dbt and publishes. | Every source is in bronze as received before any transform; a slow 1.5 GB download never delays the live board; the key sits in one container. Changed on Dec 5 (the loaders were first steps inside the scheduler). |
 | D23 | **dbt models of an optional source are enabled only once it has landed** (`has_trips`, `has_weather` vars set by the scheduler from `data/raw`). | The platform runs, and its tests pass, with the live feed alone; trips and weather join the next build after they land. |
+| D24 | **History models are rebuilt only when the trip manifest or the dbt code changes.** The scheduler hashes both; other cycles run `dbt build --exclude tag:history` and the live models read the last history tables. | A full rebuild over 11M trips takes about 50 s, too long for a 60 s cycle; a new month or a model change still rebuilds them automatically. |
 
 ## 13. M2 spike results (Dec 5)
 

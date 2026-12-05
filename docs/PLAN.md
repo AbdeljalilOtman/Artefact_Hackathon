@@ -39,10 +39,10 @@ To de-risk the day, a minimal version of the critical path was built and verifie
 |---|---|---|---|
 | **M3 — Live collection** | **done** | `collector/` lands I1 files and the fetch log | `tests/test_collector.py`; in Docker, restarts by itself after a crash |
 | **M4 — Batch loads** | **done** | `loaders/` service lands the zips (by generation, crc32c), all-text Parquet and weather responses (D22) | `tests/test_loaders.py`; 4 default months: 11.07M rows, CSV = Parquet |
-| **M5 — Silver** | partial | `dim_station`, `station_snapshot`, `weather_hour`, `stg_trips`, `stg_weather_hourly` | dbt tests. Still to do: `station_id_map`, `trip`, `station_hour`, DQ-03 |
+| **M5 — Silver** | **done** | `dim_station`, `station_snapshot`, `weather_hour`, `station_id_map` (D2), `trip`, `trip_rejects`, `station_hour` | dbt tests; **DQ-03 = 99.7%** (short_name 2,459 IDs, name 71, nearest ≤ 145 m 31, unmatched 17) |
 | **M6 — P0 Mission 1 + trust** | **done for Mission 1** | `station_interval`, `live_board`, `pipeline_health` (DQ-01, freshness), published via I4 | `tests/test_pipeline.py` (end to end) and dbt tests; the LB checks of §12 pass |
-| **M7 — P0 Mission 3** | to do | `live_board` already has the LT columns, null until `demand_profile` exists | — |
-| **M8 — Dashboard** | Mission 1 done | KPI row, map (WebGL and fallback), action queue, other labels, data-health panel | Seen in the browser on live data |
+| **M7 — P0 Mission 3** | **done** | `demand_profile` (cold months), `lost_trips_segment`, `lost_trips_station_day`, LT-02 on `live_board`, DQ-02/03/04 and LT-01 in `pipeline_health`; history rebuilt only after a trip load (D24) | dbt unit tests for the LT examples (12/h × 10 min = 2; 08:50–09:10 at 12 then 24/h = 6); `tests/test_pipeline.py` (baseline used, "estimate unavailable" without one); weekday demand peaks at 8 am |
+| **M8 — Dashboard** | **P0 done** | KPI row (incl. LT-01, LT-02), map (WebGL and fallback), action queue ranked by LT-02, lost trips by station, selected station (timeline + hour-by-hour calculation), data-health panel | Seen in the browser on live data |
 | **M9 — Runs anywhere** | ready to test | `docker compose up --build` starts the four services | Clean-clone test still to do |
 
 ## 4. On the day

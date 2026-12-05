@@ -1,4 +1,4 @@
--- One monitored NYC station at one publication (LB-01..03; Mission 1). Columns: ARCHITECTURE.md I4.
+-- One monitored NYC station at one publication (LB-01..03, LT-02). Columns: ARCHITECTURE.md I4.
 -- A station is UNKNOWN when it has no snapshot, its latest snapshot is older than max_feed_age_seconds, or
 -- the collector has not succeeded for max_collection_age_seconds (D5): it is never shown as "empty".
 with latest as (
@@ -13,6 +13,18 @@ collector as (
 ongoing as (
     select * from {{ ref('station_interval') }} where is_ongoing
 ),
+lost_today as (
+    select station_id, estimated_unmet_departures, estimate_status from {{ ref('lost_trips_station_day') }}
+),
+{% if var('has_trips', false) %}
+baseline_now as (
+    -- the station's usual departures for the current New York weekday and hour (LT-02)
+    select station_id, avg_departures_per_hour, is_usable, sample_hours
+    from {{ ref('demand_profile') }}
+    where day_of_week_ny = isodow({{ to_ny(calc_time()) }})
+      and hour_of_day_ny = hour({{ to_ny(calc_time()) }})
+),
+{% endif %}
 board as (
     select
         d.station_id, d.name, d.lat, d.lon, d.capacity,
@@ -46,10 +58,17 @@ select
     case when s.return_state = 'FULL'  then f.duration_min end       as full_minutes,
     coalesce(case when s.rental_state = 'EMPTY' then r.start_unknown end, false)
         or coalesce(case when s.return_state = 'FULL' then f.start_unknown end, false) as start_unknown,
-    -- Mission 3 (M7) fills these from gold.demand_profile; until then the estimate is unavailable.
+{% if var('has_trips', false) %}
+    case when b.is_usable then b.avg_departures_per_hour end as expected_departures_per_hour,
+    coalesce(b.is_usable, false)                             as baseline_available,
+    b.sample_hours                                           as baseline_sample_hours,
+{% else %}
     cast(null as double)  as expected_departures_per_hour,
-    cast(null as double)  as estimated_lost_trips_today,
     false                 as baseline_available,
+    cast(null as bigint)  as baseline_sample_hours,
+{% endif %}
+    lt.estimated_unmet_departures as estimated_lost_trips_today,
+    lt.estimate_status            as lost_trips_estimate_status,
     case
         when s.rental_state = 'UNKNOWN' or s.return_state = 'UNKNOWN'           then 'verify data'
         when s.rental_state in ('INACTIVE', 'RENTALS_DISABLED')
@@ -67,3 +86,7 @@ select
 from states s
 left join ongoing r on r.station_id = s.station_id and r.condition = 'rental' and r.state = s.rental_state
 left join ongoing f on f.station_id = s.station_id and f.condition = 'return' and f.state = s.return_state
+left join lost_today lt on lt.station_id = s.station_id
+{% if var('has_trips', false) %}
+left join baseline_now b on b.station_id = s.station_id
+{% endif %}

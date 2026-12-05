@@ -1,0 +1,52 @@
+version: 2
+# LT acceptance checks (PRODUCT.md §3.1 and §9.2) as dbt unit tests on fixed inputs. They need the parents built
+# once; pytest runs them (tests/test_pipeline.py), the scheduler skips them. Calculation time: 2026-12-08
+# 14:30 UTC = 09:30 in New York, a Tuesday (isodow 2).
+unit_tests:
+  - name: lost_trips_cross_hour_uses_both_rates
+    description: >
+      08:50-09:10 crosses two baseline hours: 12/h before 09:00, 24/h after, so 12 x 10/60 + 24 x 10/60 = 6.
+      10 empty minutes at 12/h = 2 (first piece). A station without a baseline is counted, never estimated.
+    model: lost_trips_segment
+    overrides:
+      macros:
+        calc_time: "TIMESTAMP '2026-12-08 14:30:00'"
+      vars:
+        has_trips: true
+        run_id: unit
+    given:
+      - input: ref('station_interval')
+        rows:
+          - {station_id: S1, condition: rental, state: EMPTY, period_start_utc: "2026-12-08 13:50:00", period_end_utc: "2026-12-08 14:10:00", start_unknown: false}
+          - {station_id: S1, condition: return, state: AVAILABLE, period_start_utc: "2026-12-08 13:00:00", period_end_utc: null, start_unknown: false}
+          - {station_id: S2, condition: rental, state: EMPTY, period_start_utc: "2026-12-08 14:00:00", period_end_utc: "2026-12-08 14:10:00", start_unknown: false}
+          - {station_id: S3, condition: rental, state: AVAILABLE, period_start_utc: "2026-12-08 13:00:00", period_end_utc: null, start_unknown: false}
+      - input: ref('demand_profile')
+        rows:
+          - {station_id: S1, day_of_week_ny: 2, hour_of_day_ny: 8, avg_departures_per_hour: 12, is_usable: true, sample_hours: 17}
+          - {station_id: S1, day_of_week_ny: 2, hour_of_day_ny: 9, avg_departures_per_hour: 24, is_usable: true, sample_hours: 17}
+    expect:
+      rows:
+        - {station_id: S1, piece_start_utc: "2026-12-08 13:50:00", empty_seconds: 600, is_scored: true, estimated_unmet_departures: 2.0}
+        - {station_id: S1, piece_start_utc: "2026-12-08 14:00:00", empty_seconds: 600, is_scored: true, estimated_unmet_departures: 4.0}
+        - {station_id: S2, piece_start_utc: "2026-12-08 14:00:00", empty_seconds: 600, is_scored: false, estimated_unmet_departures: null}
+
+  - name: lost_trips_ongoing_period_stops_at_calculation_time_and_midnight
+    description: An ongoing empty period that began yesterday counts only from New York midnight to now.
+    model: lost_trips_segment
+    overrides:
+      macros:
+        calc_time: "TIMESTAMP '2026-12-08 05:20:00'"
+      vars:
+        has_trips: true
+        run_id: unit
+    given:
+      - input: ref('station_interval')
+        rows:
+          - {station_id: S1, condition: rental, state: EMPTY, period_start_utc: "2026-12-08 04:30:00", period_end_utc: null, start_unknown: true}
+      - input: ref('demand_profile')
+        rows:
+          - {station_id: S1, day_of_week_ny: 2, hour_of_day_ny: 0, avg_departures_per_hour: 6, is_usable: true, sample_hours: 17}
+    expect:
+      rows:
+        - {station_id: S1, piece_start_utc: "2026-12-08 05:00:00", empty_seconds: 1200, estimated_unmet_departures: 2.0}
