@@ -91,7 +91,7 @@ To de-risk the day, a minimal version of the critical path was built and verifie
 ### 4.4 Stretch goals (only after M9 passes)
 
 - **Monitoring:** gaps in collection; an alert when a station stays empty too long.
-- **CI:** GitHub Actions running pytest and `dbt build` on sample data at each push.
+- **CI:** ~~GitHub Actions running pytest and `dbt build` on sample data at each push.~~ **Done (Dec 5):** `.github/workflows/ci.yml` runs ruff, `dbt parse`, pytest (end-to-end pipeline and lost-trips unit tests on synthetic data), a gitleaks scan of the whole history, and a Docker build with a smoke test, on every push and every PR to `main`.
 - **Access control:** who can read what in the dashboard.
 
 ## 5. Risks

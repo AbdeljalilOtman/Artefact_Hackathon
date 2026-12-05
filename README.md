@@ -1,5 +1,7 @@
 # BikeOps — Citi Bike operations platform
 
+[![CI](https://github.com/AbdeljalilOtman/Artifact_Hackathon/actions/workflows/ci.yml/badge.svg)](https://github.com/AbdeljalilOtman/Artifact_Hackathon/actions/workflows/ci.yml)
+
 > **Product question:** with limited trucks and staff, which station problems should Citi Bike address first to help the most riders?
 
 A small data platform for the Artefact Data Engineering hackathon (Dec 8, 2026, 6 hours). It collects Citi Bike's live station feed all day, joins it with the trip history and the weather, and shows the operations team which stations are empty or full right now and how many trips that probably cost today.
@@ -107,5 +109,6 @@ Without Docker, run each service in its own terminal with `uv run --env-file .en
 ## Working rules
 
 - One branch per milestone or task, merged into `main` through a pull request; keep PRs small.
+- **CI must be green before merging** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): ruff, pytest with the dbt checks, a gitleaks secret scan of the whole history, and a Docker build with a smoke test. Run the same checks locally with `uv run ruff check . && uv run ruff format --check . && uv run pytest`.
 - A change to a contract (interfaces I1–I4, table names, KPI formulas) updates the matching doc in the same PR.
 - Only the collector and the loaders call the sources; the scheduler reads `data/raw` only; the dashboard reads published gold tables only.

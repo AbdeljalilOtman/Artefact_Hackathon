@@ -1,0 +1,98 @@
+# CI: every push and every pull request to main must pass these four jobs (docs/PLAN.md §4.4).
+# Nothing here needs the GCS key or the network sources: tests run on synthetic data.
+name: CI
+
+on:
+  push:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.11.29"      # same as the team's (D21)
+  PYTHON_VERSION: "3.12"
+  GITLEAKS_VERSION: "8.30.1"
+
+jobs:
+  lint:
+    name: Lint (ruff)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+      - run: uv sync --frozen
+      - name: ruff check
+        run: uv run ruff check --output-format=github .
+      - name: ruff format
+        run: uv run ruff format --check .
+
+  test:
+    name: Tests (pytest + dbt)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DBT_PROJECT_DIR: dbt
+      DBT_PROFILES_DIR: dbt
+      DATA_DIR: ${{ runner.temp }}/data
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+      - run: uv sync --frozen
+      - name: dbt parse — live feed only, then with trips and weather (D23)
+        run: |
+          uv run dbt parse --no-use-colors
+          uv run dbt parse --no-use-colors --vars '{"has_trips": true, "has_weather": true}'
+      - name: pytest — unit tests, end-to-end pipeline, lost-trips dbt unit tests
+        run: uv run pytest -v
+
+  secrets:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0     # scan the whole history, not only the last commit
+      - name: gitleaks
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" \
+            "ghcr.io/gitleaks/gitleaks:v${GITLEAKS_VERSION}" git --redact --verbose /repo
+
+  docker:
+    name: Docker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compose file is valid
+        run: docker compose config --quiet
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          push: false
+          tags: bikeops:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke test — every service imports, dbt parses in the image
+        run: |
+          docker run --rm bikeops:ci python -c "import collector.gbfs, loaders.trips, loaders.weather, scheduler.pipeline"
+          docker run --rm bikeops:ci python -m py_compile dashboard/app.py
+          docker run --rm bikeops:ci dbt parse --no-use-colors
