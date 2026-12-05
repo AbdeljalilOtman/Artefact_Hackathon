@@ -45,7 +45,6 @@ jobs:
     env:
       DBT_PROJECT_DIR: dbt
       DBT_PROFILES_DIR: dbt
-      DATA_DIR: ${{ runner.temp }}/data
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10
@@ -55,6 +54,8 @@ jobs:
           enable-cache: true
       - run: uv sync --frozen
       - name: dbt parse — live feed only, then with trips and weather (D23)
+        env:
+          DATA_DIR: ${{ runner.temp }}/data   # `runner` is only available at step level
         run: |
           uv run dbt parse --no-use-colors
           uv run dbt parse --no-use-colors --vars '{"has_trips": true, "has_weather": true}'
